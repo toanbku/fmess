@@ -3,6 +3,8 @@
   // The few notifications fMess writes itself are in fMess's language
   // (settings.lang), not Facebook's: English, or Vietnamese.
   let language = settings.lang;
+  // Show notifications, in fMess's Settings: notify.rs drops them when it is off.
+  let notificationsOn = settings.notifications !== false;
   const say = (en, vi) => (language === 'vi' ? vi : en);
 
   const invoke = (command, args) =>
@@ -30,6 +32,13 @@
         contact && (picture('getLSMediaContactProfilePictureLargeUrl', contact) ?? picture('getLSMediaContactProfilePictureUrl', contact)),
       group: isGroup ? { name: chat.threadName || null, picture: picture('getLSMediaThreadPictureUrl', chat) } : null,
     };
+  };
+  // By a notification's tag: its message's sender and chat (describeSender),
+  // and when the message was noticed, which may be seconds before it is told.
+  const about = new Map();
+  const noteAbout = (tag, facts) => {
+    about.set(tag, facts);
+    if (about.size > 100) about.delete(about.keys().next().value);
   };
   // A picture for a native notification, as base64; none rather than a late
   // notification when it is slow or large.
@@ -61,15 +70,16 @@
   // Live checks on a Mac decide as on Windows (window.__fmessRingAnywhere).
   const ringsHere = /^Win/.test(navigator.platform);
   const shouldRing = async (notification) => {
-    if (!(ringsHere || (window.__fmessDebug && window.__fmessRingAnywhere)) || notification.silent || messengerPrefs?.soundsOn === false || isMuted()) return false;
+    if (!notificationsOn || !(ringsHere || (window.__fmessDebug && window.__fmessRingAnywhere)) || notification.silent || messengerPrefs?.soundsOn === false || isMuted()) return false;
     const sound = lastSound;
-    const rings = Date.now() - sound.at > 3000 || !(await within(sound.played, 1500));
+    const noticedAt = about.get(notification.tag)?.noticedAt ?? Date.now();
+    const rings = noticedAt - sound.at > 3000 || !(await within(sound.played, 1500));
     if (rings) quietSoundsUntil = Date.now() + 3000;
     return rings;
   };
   const sendNotification = async (notification) => {
     const ring = shouldRing(notification);
-    const details = telling.get(notification.tag)?.details;
+    const details = about.get(notification.tag)?.details;
     // With people's pictures hidden (Privacy), notifications go without them.
     const pictures = !privacy.hideAvatars;
     const [icon, image, senderPicture, groupPicture] = await within(
@@ -127,9 +137,9 @@
       // One notification per tag, as in a browser. Messenger's tag is the
       // message's id, which is also how fMess knows a message (15-chat-news).
       if (this.tag) {
-        const news = telling.get(this.tag);
-        if (news ? news.notification : ledger.has(this.tag)) return;
-        if (news) news.notification = this;
+        const isTelling = telling.has(this.tag);
+        if (isTelling ? telling.get(this.tag) : ledger.has(this.tag)) return;
+        if (isTelling) telling.set(this.tag, this);
         else ledger.told(this.tag);
       }
       // The native side takes an i32 id.

@@ -89,8 +89,11 @@
       const trigger = exports.triggerLocalNotification;
       if (typeof trigger !== 'function') return false;
       composeNotification = trigger;
+      describeMessage = exports.getNotificationBody;
       exports.triggerLocalNotification = async function (db, message, ...rest) {
-        if (await letMessengerTell(message)) return trigger.call(this, db, message, ...rest);
+        if (!(await letMessengerTell(message))) return;
+        await noteSender(db, message).catch(() => {});
+        return trigger.call(this, db, message, ...rest);
       };
       return true;
     },

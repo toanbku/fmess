@@ -32,8 +32,8 @@ pub struct Group {
 
 /// The tags of the notifications shown since fMess started, the newest ones: a
 /// message's is its id. The page tells of each message once (15-chat-news.js),
-/// but one that reloads before it has noted that tells it again, and a second
-/// window with Messenger in it tells it too.
+/// but one that reloads before it has noted that tells it again, and so may a
+/// second window with Messenger in it.
 struct Shown(VecDeque<String>);
 
 static SHOWN: Mutex<Shown> = Mutex::new(Shown(VecDeque::new()));
@@ -73,13 +73,6 @@ pub async fn notify<R: Runtime>(
     sound: Option<bool>,
     tag: Option<String>,
 ) -> Result<(), String> {
-    #[cfg(debug_assertions)]
-    eprintln!(
-        "[fmess] notify #{id}: {title} (thread {:?}, group {}, sound {})",
-        message.as_ref().map(|message| &message.thread),
-        message.as_ref().is_some_and(|message| message.group.is_some()),
-        sound.unwrap_or(false)
-    );
     let settings = settings::current(&app);
     if !settings.notifications {
         return Ok(());
@@ -87,6 +80,13 @@ pub async fn notify<R: Runtime>(
     if tag.is_some_and(|tag| !SHOWN.lock().unwrap().add(&tag)) {
         return Ok(());
     }
+    #[cfg(debug_assertions)]
+    eprintln!(
+        "[fmess] notify #{id}: {title} (thread {:?}, group {}, sound {})",
+        message.as_ref().map(|message| &message.thread),
+        message.as_ref().is_some_and(|message| message.group.is_some()),
+        sound.unwrap_or(false)
+    );
     // What a notification says when it may not show the sender and message.
     let new_message = pick(Lang::from_setting(settings.language.as_deref()), "New message", "Tin nhắn mới");
     #[cfg(target_os = "macos")]

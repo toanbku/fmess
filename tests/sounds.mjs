@@ -20,7 +20,7 @@ const ring = src.match(/  const ringsHere = [\s\S]*?\n  };\n/)[0];
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function world({ fetchFails = false, fetchDelay = 0, nativeFails = false, platform = 'MacIntel', soundsOn = true } = {}) {
+function world({ fetchFails = false, fetchDelay = 0, nativeFails = false, platform = 'MacIntel', soundsOn = true, notificationsOn = true } = {}) {
   const w = { muted: false, sources: [] };
   class HTMLMediaElement {
     play() {
@@ -72,7 +72,7 @@ function world({ fetchFails = false, fetchDelay = 0, nativeFails = false, platfo
     if (fetchFails) throw new Error('offline');
     return { ok: true, arrayBuffer: async () => 'bytes' };
   };
-  const env = { HTMLMediaElement, HTMLAudioElement, AudioContext, fetch, isMuted: () => w.muted, navigator: { platform }, messengerPrefs: { soundsOn }, window: {} };
+  const env = { HTMLMediaElement, HTMLAudioElement, AudioContext, fetch, isMuted: () => w.muted, navigator: { platform }, messengerPrefs: { soundsOn }, notificationsOn, about: new Map(), window: {} };
   const run = new Function(...Object.keys(env), `let soundPlayerCalls = 0;\n${sounds}${within}${ring}return ({ ${patch} shouldRing });`);
   // Messenger's SoundPlayer: play() plays one of its elements, at once.
   const exports = {
@@ -84,6 +84,8 @@ function world({ fetchFails = false, fetchDelay = 0, nativeFails = false, platfo
   const page = run(...Object.values(env));
   page.SoundPlayer(exports);
   w.soundPlayer = exports;
+  // Told now, noticed `ago` ms before.
+  w.noticed = (tag, ago) => env.about.set(tag, { noticedAt: Date.now() - ago });
   w.shouldRing = (notification = {}) => page.shouldRing({ silent: false, ...notification });
   w.audio = (url = 'https://static.xx.fbcdn.net/rsrc.php/x.ogg') => new HTMLAudioElement(url);
   return w;
@@ -168,6 +170,22 @@ const check = (name, ok, detail) => results.push(`${ok ? 'PASS' : 'FAIL'} ${name
   await w.soundPlayer.play(w.audio());
   await w.shouldRing();
   check("Windows: a quiet notification doesn't hold Messenger's next sound back", w.sources.length === 1, { sources: w.sources.length });
+}
+{
+  const w = world({ platform: 'Win32' });
+  const { now } = Date;
+  w.soundPlayer.play(w.audio()).catch(() => {});
+  Date.now = () => now() + 5000;
+  w.noticed('locked', 4900);
+  const [late, next] = [await w.shouldRing({ tag: 'locked' }), await w.shouldRing({ tag: 'another' })];
+  Date.now = now;
+  check('Windows: a message told 5 s after it came is quiet when Messenger\'s sound played then', late === false && next === true, { late, next });
+}
+{
+  const w = world({ platform: 'Win32', notificationsOn: false });
+  const rang = await w.shouldRing();
+  await w.soundPlayer.play(w.audio());
+  check("Windows: with notifications off in fMess, Messenger's sound plays", rang === false && w.sources.length === 1, { rang, sources: w.sources.length });
 }
 {
   const w = world({ platform: 'Win32', soundsOn: false });

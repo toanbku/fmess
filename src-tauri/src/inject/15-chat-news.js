@@ -59,16 +59,18 @@
       },
     };
   })();
-  // What is being told, by its notification's tag (the key above): the
-  // sender's details, and the notification once there is one. It goes into the
-  // ledger when the system has it, so a reload before that tells it again; the
-  // native side shows a tag only once (notify.rs).
+  // What is being told, by its notification's tag (the key above), with the
+  // notification once there is one. It goes into the ledger when the system has
+  // it, so a reload before that tells it again; the native side shows a tag
+  // only once (notify.rs).
   const telling = new Map();
 
-  // Messenger's function that writes a message's notification (title, text and
-  // photo, in the account's language), so fMess's read the same. Set once
-  // Messenger's module has loaded (MWDesktopNotifications, 03-facebook-modules).
+  // Messenger's functions that write a message's notification (title, text and
+  // photo, in the account's language) and its text alone ("Sent a photo."), so
+  // fMess's read the same. Set once Messenger's module has loaded
+  // (MWDesktopNotifications, 03-facebook-modules).
   let composeNotification = null;
+  let describeMessage = null;
 
   const ROWS_MS = 5000;
   const COMPOSE_MS = 4000;
@@ -92,27 +94,34 @@
   const momentIn = (chat, time) => `${threadOf(chat)}:${Math.floor(time / 1000)}`;
   const isMine = (sender) => String(int64(sender)) === currentUserId();
   const readUpTo = (chat) => Number(int64(chat.lastReadWatermarkTimestampMs));
-  // The rules are Messenger's (MWLSChatTabPolicy), but for the one that asks
-  // whether facebook.com's pop-up chats are on: that says nothing about
-  // notifications.
+  // As Messenger has it: a window can have the focus with the screen off.
+  const isWatched = () => document.hasFocus() && !document.hidden;
+  // The rules are Messenger's (MWLSChatTabPolicy), but for whether facebook.com's
+  // pop-up chats are on, which says nothing about notifications. As in Messenger,
+  // Do Not Disturb takes away a message's sound and not its notification.
   const isInInbox = (chat) => chat.folderName === 'inbox' || int64(chat.parentThreadKey) === -10n;
   const isBlocked = (contact) => int64(contact?.blockedByViewerStatus) > 0n;
-  const mayTell = (chat) => !isMutedChat(chat) && !isMuted() && !document.hasFocus();
-  const isMetaAI = (chat) => {
-    try {
-      return window.require('MWGenAIUtils').isMetaAIThread(chat.threadKey);
-    } catch {
-      return false;
-    }
-  };
+  const mayTell = (chat) => !isMutedChat(chat) && !isWatched();
 
   const readRow = ({ ReQL, tables }, table, ...key) => ReQL.firstAsync(ReQL.fromTableAscending(tables[table]).getKeyRange(...key));
+  const readSender = (db, threadKey, sender) => [
+    readRow(db, 'contacts', sender),
+    readRow(db, 'participants', threadKey, sender),
+  ];
   // Messenger keeps some texts scrambled in its records.
   const plainText = (text) => {
     try {
       return window.require('ReStoreVaulting').maybeUnvault(text) ?? '';
     } catch {
       return '';
+    }
+  };
+  const messageText = async ({ ReQL, tables }, message, chat) => {
+    try {
+      const query = ReQL.fromTableAscending(tables.attachments).getKeyRange(message.threadKey, message.messageId);
+      return describeMessage(message, await ReQL.toArrayAsync(query), chat) || plainText(message.text);
+    } catch {
+      return plainText(message.text);
     }
   };
   const listedChat = (thread) => chatLinks().find((link) => new RegExp(`/t/${thread}/?$`).test(link.getAttribute('href')));
@@ -125,15 +134,15 @@
 
   // Shows the notification `tag` and notes it as told. `compose` may raise it
   // in Messenger's words; else it says `title` and `body`.
-  const tell = async (tag, { chat, at, details, title, body, compose }) => {
+  const tell = async (tag, { chat, at, noticedAt, details, title, body, compose }) => {
     // Unless it was told meanwhile: by Messenger while this was starting, or
     // the chat's news as the message whose row has come.
     if (!ledger.has(tag)) {
-      const news = { details, notification: null };
-      telling.set(tag, news);
+      noteAbout(tag, { details, noticedAt });
+      telling.set(tag, null);
       try {
         await within(compose?.(), COMPOSE_MS);
-        const notification = news.notification ?? new FMessNotification(title || 'Messenger', { tag, body });
+        const notification = telling.get(tag) ?? new FMessNotification(title || 'Messenger', { tag, body });
         const encrypted = window.require('LSMessagingThreadTypeUtil').isArmadilloSecure(chat.threadType);
         notification.onclick = () => openThread(threadOf(chat), encrypted);
         await notification.fmessSent;
@@ -150,16 +159,16 @@
     const id = String(message.messageId);
     const at = sentAt(message);
     const moment = momentIn(message, at);
+    const noticedAt = Date.now();
     // Seen as it came.
-    if (isMine(message.senderId) || document.hasFocus()) return ledger.quiet(id);
+    if (isMine(message.senderId) || isWatched()) return ledger.quiet(id);
     // The rows about it may come a moment later, and an encrypted one's text.
     let row, chat, contact, participant;
     for (const end = Date.now() + ROWS_MS; ; await new Promise((resolve) => setTimeout(resolve, 250))) {
       [row, chat, contact, participant] = await Promise.all([
         readRow(db, 'messages', message.threadKey, message.timestampMs, message.messageId),
         readRow(db, 'threads', message.threadKey),
-        readRow(db, 'contacts', message.senderId),
-        readRow(db, 'participants', message.threadKey, message.senderId),
+        ...readSender(db, message.threadKey, message.senderId),
       ]);
       const whole = row && chat && contact && participant && !PLACEHOLDERS.includes(int64(row.displayedContentTypes));
       if (whole || Date.now() >= end) break;
@@ -168,8 +177,9 @@
     // or not in the inbox: a message request, say.
     if (!row || !chat || !isInInbox(chat)) return;
     // Sent as "silent", or by someone blocked, in a group.
-    const unwanted = row.mentionTypes === 's' || isBlocked(contact) || isMetaAI(chat);
+    const unwanted = row.mentionTypes === 's' || isBlocked(contact);
     if (unwanted || !mayTell(chat) || readUpTo(chat) >= at) return ledger.quiet(id);
+    const body = await messageText(db, row, chat);
     // Told as its chat's news, before its row was here? From here on, that
     // news is this message.
     if (telling.has(moment) || ledger.wasTold(moment)) return ledger.quiet(id);
@@ -179,9 +189,10 @@
     await tell(id, {
       chat,
       at,
+      noticedAt,
       details,
       title: group?.name ? `${sender} · ${group.name}` : sender || chat.threadName,
-      body: plainText(row.text),
+      body,
       // Messenger's function waits for a photo in the message, and gives up
       // without a word on what it can't show.
       compose: async () => composeNotification?.(db, row, {}).catch(() => {}),
@@ -191,8 +202,8 @@
   const deciding = new Map();
   // Every way a message is noticed comes here; done when it is decided.
   const messageCame = (db, message) => {
-    const id = String(message.messageId);
-    if (message.isAdminMessage || ledger.has(id) || !ledger.isRecent(sentAt(message))) return;
+    const id = String(message.messageId ?? '');
+    if (!id || message.isAdminMessage || ledger.has(id) || !ledger.isRecent(sentAt(message))) return;
     if (!deciding.has(id)) {
       const decision = decideMessage(db, message)
         .catch((error) => note('news', [error]))
@@ -212,6 +223,16 @@
     if (!newsFrom) return serverNow() - sentAt(message) <= LATE_MS;
     await messageCame(newsFrom, message);
     return ledger.isRecent(sentAt(message)) && !ledger.has(String(message.messageId));
+  };
+
+  // For Messenger's own notification, which has only a title, text and picture.
+  const noteSender = async ({ tables }, message) => {
+    const db = { ReQL: window.require('ReQL'), tables };
+    const [chat, contact, participant] = await Promise.all([
+      readRow(db, 'threads', message.threadKey),
+      ...readSender(db, message.threadKey, message.senderId),
+    ]);
+    noteAbout(String(message.messageId), { details: describeSender(chat, contact, participant) });
   };
 
   // A chat's last line and who it is by, to tell news from a last activity
@@ -236,15 +257,13 @@
       !isMine(chat.snippetSenderContactId) &&
       isInInbox(chat) &&
       mayTell(chat) &&
+      !isMuted() &&
       db.isUnread(chat) &&
       ledger.toldAt(thread) <= readUpTo(chat) &&
       (written || (await isNewLine(db, chat)));
     if (!isNews) return ledger.quiet(key);
     const sender = chat.snippetSenderContactId ?? chat.threadKey;
-    const [contact, participant] = await Promise.all([
-      readRow(db, 'contacts', sender),
-      readRow(db, 'participants', chat.threadKey, sender),
-    ]);
+    const [contact, participant] = await Promise.all(readSender(db, chat.threadKey, sender));
     if (isBlocked(contact)) return ledger.quiet(key);
     // In the list's words when the chat is there: an encrypted chat's record
     // often has no last line.
@@ -275,8 +294,8 @@
     else if (!ledger.has(key)) await decideOther(db, chat, key, now.length > 0);
   };
 
-  // Hears of every change in Messenger's copy, then looks at the newest chats
-  // for what came while this was starting, or while the page reloaded.
+  // Hears of every change in Messenger's copy, then goes through its chats for
+  // what came while this was starting, or while the page reloaded.
   const watchNews = async (db) => {
     const looking = new Set();
     // One look at a chat at a time, a moment after it moved: its messages'
@@ -301,7 +320,7 @@
     const chatMoved = (chat) => {
       const key = activityKey(chat);
       const isNew = ledger.isRecent(activityAt(chat)) && !ledger.has(key);
-      if (isNew && !document.hasFocus()) return look(chat);
+      if (isNew && !isWatched()) return look(chat);
       if (isNew) ledger.quiet(key);
       if (!looking.has(threadOf(chat))) lastLines.set(threadOf(chat), lastLine(chat));
     };
@@ -317,8 +336,7 @@
     try {
       stops.push(watch('messages', (message, operation) => operation === 'add' && messageCame(db, message)));
       stops.push(watch('threads', chatMoved));
-      const newest = db.ReQL.fromTableDescending(db.tables.threads.index('lastActivityTimestampMs')).take(40);
-      for (const chat of await db.ReQL.toArrayAsync(newest)) {
+      for (const chat of await db.ReQL.toArrayAsync(db.ReQL.fromTableAscending(db.tables.threads))) {
         // Its last message may be told, and one before that not.
         if (ledger.isRecent(activityAt(chat))) look(chat);
         else chatMoved(chat);

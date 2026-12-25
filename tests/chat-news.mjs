@@ -52,10 +52,11 @@ const KEYS = {
   contacts: ['id'],
   participants: ['threadKey', 'contactId'],
   reactions: ['threadKey', 'messageId', 'actorId'],
+  attachments: ['threadKey', 'messageId', 'attachmentFbid'],
 };
 
 function page(c, { missing = [], messengerFirst = false, opener = null, modules = {} } = {}) {
-  const p = { focused: false, muted: false, broken: null, opened: [], refuse: false, slow: 0, slowStart: 0, slowRow: 0, list: [], missing };
+  const p = { focused: false, hidden: false, muted: false, broken: null, opened: [], refuse: false, slow: 0, slowStart: 0, slowRow: 0, list: [], missing };
   const mine = ++c.pages;
   p.alive = () => mine === c.pages;
   const setTimeout = (run, ms = 0) => void c.timers.push({ at: c.now + ms, run: () => p.alive() && run() });
@@ -101,7 +102,6 @@ function page(c, { missing = [], messengerFirst = false, opener = null, modules 
     LSMessagingThreadTypeUtil: { isGroup: (type) => type === 2, isArmadilloSecure: (type) => type === 15 },
     ServerTime: { getMillis: () => c.now },
     ReStoreVaulting: { maybeUnvault: (text) => text?.replace(/^vault:/, '') },
-    MWGenAIUtils: { isMetaAIThread: (thread) => thread === 99 },
     MWDesktopNotifications: {},
     ...modules,
   };
@@ -125,7 +125,13 @@ function page(c, { missing = [], messengerFirst = false, opener = null, modules 
     window,
     settings: { lang: 'en' },
     navigator: { platform: 'MacIntel' },
-    document: { hasFocus: () => p.focused, createTreeWalker: (r) => walker(r.chat) },
+    document: {
+      hasFocus: () => p.focused,
+      get hidden() {
+        return p.hidden;
+      },
+      createTreeWalker: (r) => walker(r.chat),
+    },
     NodeFilter: { SHOW_TEXT: 4, SHOW_ELEMENT: 1 },
     Node: { TEXT_NODE: 3 },
     HTMLImageElement: class {},
@@ -174,7 +180,10 @@ function page(c, { missing = [], messengerFirst = false, opener = null, modules 
     const notification = new window.Notification(`${contact.name}${chat.threadType === 2 ? ` to ${chat.threadName}` : ''}`, { body: message.text, tag: message.messageId });
     notification.onclick = () => p.opened.push("Messenger's");
   };
-  const exports = { triggerLocalNotification: (...args) => p.compose(...args) };
+  const exports = {
+    triggerLocalNotification: (...args) => p.compose(...args),
+    getNotificationBody: (message, attachments) => message.text?.replace(/^vault:/, '') || (attachments.length ? 'Sent a photo.' : undefined),
+  };
   patch(exports);
   p.messenger = (message) => exports.triggerLocalNotification({ tables }, message, {});
 
@@ -300,17 +309,16 @@ const quiet = {
     c.timers.push({ at: c.now + 5000, run: () => p.message(10, 'y', { senderId: 1 }) });
   },
   'a muted chat': (p) => (p.write('threads', { threadKey: 10, muteExpireTimeMs: -1 }), p.message(10, 'x')),
-  'Do Not Disturb': (p) => ((p.muted = true), p.message(10, 'x')),
   'read elsewhere': (p, c) => (p.write('threads', { threadKey: 10, lastReadWatermarkTimestampMs: c.now }), p.message(10, 'x')),
   'sent as silent': (p) => p.message(10, 'x', { mentionTypes: 's' }),
   'sent as silent, encrypted': (p, c) => p.message(10, 'x', { mentionTypes: 's', encrypted: true, at: Math.floor(c.now / 1000) * 1000 + 700 }),
   'someone blocked': (p) => (p.write('contacts', { id: 20, blockedByViewerStatus: 2 }), p.message(30, 'x', { senderId: 20 })),
-  'Meta AI': (p) => (p.chat(99), p.message(99, 'x')),
   'three minutes late': (p, c) => p.message(10, 'x', { at: c.now - 180_000 }),
   'from before fMess started': (p, c) => p.message(10, 'x', { at: c.now - 601_000 }),
   'old messages loaded': (p, c) => {
     for (let n = 1; n < 40; n++) p.message(10, `old ${n}`, { at: c.now - 400_000 - n * 1000, thread: null });
   },
+  'a reaction during Do Not Disturb': (p) => ((p.muted = true), p.activity(10, 'reacted')),
   'your own reaction': (p) => p.activity(10, 'You reacted', { snippetSenderContactId: 1 }),
   'a reaction by someone blocked': (p) => (p.write('contacts', { id: 20, blockedByViewerStatus: 2 }), p.activity(30, 'reacted', { snippetSenderContactId: 20 })),
   'a reaction in a muted chat': (p) => (p.write('threads', { threadKey: 10, muteExpireTimeMs: -1 }), p.activity(10, 'reacted')),
@@ -375,6 +383,36 @@ for (const [name, happen] of Object.entries(quiet)) {
 }
 {
   const { c, p } = await ready();
+  p.focused = p.hidden = true;
+  p.message(10, 'hi');
+  await c.pass(60_000);
+  check('the window has the focus but the screen is off: told', c.said(), ['Friend 10: hi']);
+}
+{
+  const { c, p } = await ready();
+  p.muted = true;
+  p.message(10, 'hi');
+  await c.pass(60_000);
+  check('Do Not Disturb: told, as Messenger does', c.said(), ['Friend 10: hi']);
+}
+{
+  const { c, p } = await ready();
+  p.compose = () => new Promise(() => {});
+  p.write('attachments', { threadKey: 10, messageId: 'mid.photo', attachmentFbid: 1 });
+  p.message(10, '', { messageId: 'mid.photo' });
+  await c.pass(60_000);
+  check('a photo that takes too long: says it is one', c.said(), ['Friend 10: Sent a photo.']);
+}
+{
+  // Facebook renamed the field, say.
+  const { c, p } = await ready();
+  p.message(10, 'one', { messageId: undefined });
+  p.message(20, 'two', { messageId: undefined });
+  await c.pass(2000);
+  check('messages without an id: Messenger tells', c.said(), ['Friend 10: one', 'Friend 20: two']);
+}
+{
+  const { c, p } = await ready();
   p.message(10, '');
   await c.pass(60_000);
   check('no words: says there is a message', c.said(), ['Friend 10: New message']);
@@ -406,7 +444,7 @@ for (const [name, compose] of Object.entries({
 
 {
   const { c, p } = await ready();
-  p.activity(10, 'Reacted ❤');
+  p.activity(10, 'vault:Reacted ❤');
   await c.pass(60_000);
   check('a reaction is told', c.said(), ['Friend 10: Reacted ❤']);
   for (let n = 0; n < 5; n++) {
@@ -552,7 +590,7 @@ for (const late of [0, 100, 1000]) {
   await c.pass(5000);
   p.message(10, 'early');
   await c.pass(1000);
-  check('fMess not listening yet: Messenger tells', c.said(), ['Friend 10: early']);
+  check('fMess not listening yet: Messenger tells, with the sender', [c.said(), c.notices[0].message?.sender], [['Friend 10: early'], 'Friend 10']);
   p.missing = [];
   await p.start();
   await c.pass(60_000);
