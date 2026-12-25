@@ -48,7 +48,9 @@
       has: (key) => decided.has(key),
       wasTold: (key) => decided.get(key) === true,
       toldAt: (thread) => toldAt.get(thread) ?? 0,
+      // Something told stays told.
       quiet(key) {
+        if (decided.has(key)) return;
         keep(decided, key, false);
         save();
       },
@@ -153,12 +155,16 @@
     ledger.told(tag, threadOf(chat), at);
   };
 
+  // Told as its chat's news, before its row was here.
+  const isToldAsNews = (message) => {
+    const moment = momentIn(message, sentAt(message));
+    return telling.has(moment) || ledger.wasTold(moment);
+  };
   // A message someone wrote. One that is neither told nor put down as quiet
   // here stays undecided, and Messenger may tell of it by its own rules.
   const decideMessage = async (db, message) => {
     const id = String(message.messageId);
     const at = sentAt(message);
-    const moment = momentIn(message, at);
     const noticedAt = Date.now();
     // Seen as it came.
     if (isMine(message.senderId) || isWatched()) return ledger.quiet(id);
@@ -180,10 +186,9 @@
     const unwanted = row.mentionTypes === 's' || isBlocked(contact);
     if (unwanted || !mayTell(chat) || readUpTo(chat) >= at) return ledger.quiet(id);
     const body = await messageText(db, row, chat);
-    // Told as its chat's news, before its row was here? From here on, that
-    // news is this message.
-    if (telling.has(moment) || ledger.wasTold(moment)) return ledger.quiet(id);
-    ledger.quiet(moment);
+    if (isToldAsNews(row)) return ledger.quiet(id);
+    // From here on, its chat's news is this message.
+    ledger.quiet(momentIn(row, at));
     const details = describeSender(chat, contact, participant);
     const { sender, group } = details;
     await tell(id, {
@@ -220,7 +225,7 @@
   // window the main one opened leaves the telling to that one.
   const letMessengerTell = async (message) => {
     if (window.opener) return false;
-    if (!newsFrom) return serverNow() - sentAt(message) <= LATE_MS;
+    if (!newsFrom) return serverNow() - sentAt(message) <= LATE_MS && !isToldAsNews(message);
     await messageCame(newsFrom, message);
     return ledger.isRecent(sentAt(message)) && !ledger.has(String(message.messageId));
   };
@@ -239,19 +244,23 @@
   // that moved for nothing: one reaction was once told six times over ten
   // hours (#22).
   const lastLines = new Map();
+  const noteLine = (chat) => lastLines.set(threadOf(chat), { line: lastLine(chat), at: activityAt(chat) });
   const lastLine = (chat) => `${int64(chat.snippetSenderContactId)} ${chat.snippetMessageOtid ?? ''} ${plainText(chat.snippet)}`;
-  const isNewLine = async ({ ReQL, tables }, chat) => {
+  const isNewLine = async ({ ReQL, tables }, chat, messages) => {
     const before = lastLines.get(threadOf(chat));
-    if (before !== undefined && before !== lastLine(chat)) return true;
-    // The same words (an encrypted chat's record often has none), or no telling
-    // what they were (the page just loaded): is there a reaction?
+    const isMessages = messages.some((message) => sentAt(message) > before?.at);
+    if (before && before.line !== lastLine(chat) && !isMessages) return true;
+    // A message's words since then, or the same ones (an encrypted chat's record
+    // often has none), or no telling what they were (the page just loaded): is
+    // there a reaction?
     const reactions = await ReQL.toArrayAsync(ReQL.fromTableAscending(tables.reactions).getKeyRange(chat.threadKey));
     return reactions.some((one) => !isMine(one.actorId) && Number(int64(one.reactionCreationTimestampMs)) > readUpTo(chat));
   };
   // Something in a chat that isn't a message: a reaction, a missed call. It is
-  // told when it makes the chat unread, once until the chat is read. `written`:
-  // the chat has a line about it (a missed call, a new name for the group).
-  const decideOther = async (db, chat, key, written) => {
+  // told when it makes the chat unread, once until the chat is read. `messages`:
+  // the chat's newest; one of them can be about it (a missed call, a new name
+  // for the group).
+  const decideOther = async (db, chat, key, messages) => {
     const thread = threadOf(chat);
     const isNews =
       !isMine(chat.snippetSenderContactId) &&
@@ -260,7 +269,7 @@
       !isMuted() &&
       db.isUnread(chat) &&
       ledger.toldAt(thread) <= readUpTo(chat) &&
-      (written || (await isNewLine(db, chat)));
+      (messages.some((message) => momentIn(message, sentAt(message)) === key) || (await isNewLine(db, chat, messages)));
     if (!isNews) return ledger.quiet(key);
     const sender = chat.snippetSenderContactId ?? chat.threadKey;
     const [contact, participant] = await Promise.all(readSender(db, chat.threadKey, sender));
@@ -289,9 +298,8 @@
     // deciding them failed.
     for (const message of messages.reverse()) messageCame(db, message);
     const key = activityKey(chat);
-    const now = messages.filter((message) => momentIn(message, sentAt(message)) === key);
-    if (now.some((message) => !message.isAdminMessage)) ledger.quiet(key);
-    else if (!ledger.has(key)) await decideOther(db, chat, key, now.length > 0);
+    if (messages.some((message) => !message.isAdminMessage && momentIn(message, sentAt(message)) === key)) ledger.quiet(key);
+    else if (!ledger.has(key)) await decideOther(db, chat, key, messages);
   };
 
   // Hears of every change in Messenger's copy, then goes through its chats for
@@ -322,7 +330,7 @@
       const isNew = ledger.isRecent(activityAt(chat)) && !ledger.has(key);
       if (isNew && !isWatched()) return look(chat);
       if (isNew) ledger.quiet(key);
-      if (!looking.has(threadOf(chat))) lastLines.set(threadOf(chat), lastLine(chat));
+      if (!looking.has(threadOf(chat))) noteLine(chat);
     };
     const watch = (table, changed) =>
       db.ReQL.fromTableAscending(db.tables[table]).subscribe((_, { operation, value }) => {

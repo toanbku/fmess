@@ -522,6 +522,38 @@ for (const late of [0, 100, 1000]) {
   check('a chat that moved for nothing during a reload', c.said().length, 1);
 }
 {
+  // Told as its chat's news; its row is there when the page has reloaded.
+  const { c, p } = await ready();
+  p.list = [{ id: 10, name: 'An', line: 'hi' }];
+  const message = p.message(10, 'hi', { lands: false });
+  await c.pass(5000);
+  const q = page(c);
+  q.write('messages', message);
+  await c.pass(1000);
+  await q.start();
+  await c.pass(60_000);
+  check("told as its chat's news before a reload: not again after", c.said(), ['An: hi']);
+}
+{
+  const { c, p } = await ready();
+  p.message(10, 'hi');
+  await c.pass(1200);
+  p.read(10);
+  await c.pass(100);
+  p.activity(10, 'hi');
+  await c.pass(60_000);
+  check('read, and the chat moved for nothing, all within 3 s', c.said().length, 1);
+}
+{
+  const { c, p } = await ready();
+  p.compose = () => new Promise(() => {});
+  p.message(10, 'hi');
+  await c.pass(1200);
+  p.activity(10, 'hi');
+  await c.pass(60_000);
+  check('a message slow to tell, and the chat moved for nothing', c.said().length, 1);
+}
+{
   const { c } = await ready();
   const q = page(c, { opener: {} });
   await q.start();
