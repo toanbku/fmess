@@ -519,6 +519,7 @@ fn page_settings<R: Runtime>(app: &AppHandle<R>, settings: &Settings, send: Send
         "showPinnedChats": settings.show_pinned_chats,
         // For the notifications the page writes itself.
         "lang": Lang::from_setting(settings.language.as_deref()),
+        "notifications": settings.notifications,
     });
     if send.theme {
         page["theme"] = themes::for_page(app, settings.theme.as_deref());

@@ -1,14 +1,10 @@
   const shown = new Map();
   let nextId = Math.floor(Math.random() * 1e9);
-  // When the page last raised a notification itself (see notifyNewestChat).
-  let lastPageNotification = 0;
-  let raisingFallback = false;
-  // Messenger may raise the same message twice; browsers show one notification
-  // per tag (Messenger uses the message id), so fMess does too.
-  const shownTags = new Set();
   // The few notifications fMess writes itself are in fMess's language
   // (settings.lang), not Facebook's: English, or Vietnamese.
   let language = settings.lang;
+  // Show notifications, in fMess's Settings: notify.rs drops them when it is off.
+  let notificationsOn = settings.notifications !== false;
   const say = (en, vi) => (language === 'vi' ? vi : en);
 
   const invoke = (command, args) =>
@@ -16,32 +12,11 @@
       ? window.__TAURI_INTERNALS__.invoke(command, args)
       : Promise.reject(new Error('fMess bridge unavailable'));
 
-  // Sender and chat of a message notification, by message id (Messenger's
-  // tag), read as MWDesktopNotifications does (see MODULE_PATCHES).
-  const messageDetails = new Map();
-  // The chat and time of each message Messenger is about to notify about, by
-  // message id; and, per chat, the newest message it did notify about, which
-  // fMess's own notification (notifyNewestChat) then leaves alone.
-  const pageMessages = new Map();
-  const pageNotifiedUpTo = new Map();
-  // A message sent over LATE_MS ago, or in a chat read past it (on another
-  // device, say), needs no notification.
-  async function isOldNews(db, message) {
-    const sent = int64(message?.timestampMs);
-    if (sent && serverNow() - Number(sent) > LATE_MS) return true;
-    const ReQL = window.require('ReQL');
-    const chat = await ReQL.firstAsync(ReQL.fromTableAscending(db.tables.threads).getKeyRange(message.threadKey));
-    return Boolean(chat && sent) && int64(chat.lastReadWatermarkTimestampMs) >= sent;
-  }
-  async function readMessageDetails(db, message) {
-    const ReQL = window.require('ReQL');
-    const first = (table, ...key) => ReQL.firstAsync(ReQL.fromTableAscending(table).getKeyRange(...key));
-    const [thread, contact, participant] = await Promise.all([
-      first(db.tables.threads, message.threadKey),
-      first(db.tables.contacts, message.senderId),
-      first(db.tables.participants, message.threadKey, message.senderId),
-    ]);
-    if (!thread || !contact) return null;
+  // The sender and chat of a message, for its notification: Messenger's own
+  // carries only a title, text and one picture. The old desktop app showed the
+  // sender and, in a group, the group with its picture, and kept each chat's
+  // notifications together.
+  const describeSender = (chat, contact, participant) => {
     const picture = (name, row) => {
       try {
         return moduleFunction(window.require(name))(row) ?? null;
@@ -49,15 +24,22 @@
         return null;
       }
     };
-    const isGroup = window.require('LSMessagingThreadTypeUtil').isGroup(thread.threadType);
+    const isGroup = window.require('LSMessagingThreadTypeUtil').isGroup(chat.threadType);
     return {
-      thread: String(int64(message.threadKey)),
-      sender: participant?.nickname || contact.name || '',
+      thread: String(int64(chat.threadKey)),
+      sender: participant?.nickname || contact?.name || chat.threadName || 'Messenger',
       senderPicture:
-        picture('getLSMediaContactProfilePictureLargeUrl', contact) ?? picture('getLSMediaContactProfilePictureUrl', contact),
-      group: isGroup ? { name: thread.threadName || null, picture: picture('getLSMediaThreadPictureUrl', thread) } : null,
+        contact && (picture('getLSMediaContactProfilePictureLargeUrl', contact) ?? picture('getLSMediaContactProfilePictureUrl', contact)),
+      group: isGroup ? { name: chat.threadName || null, picture: picture('getLSMediaThreadPictureUrl', chat) } : null,
     };
-  }
+  };
+  // By a notification's tag: its message's sender and chat (describeSender),
+  // and when the message was noticed, which may be seconds before it is told.
+  const about = new Map();
+  const noteAbout = (tag, facts) => {
+    about.set(tag, facts);
+    if (about.size > 100) about.delete(about.keys().next().value);
+  };
   // A picture for a native notification, as base64; none rather than a late
   // notification when it is slow or large.
   const pictureData = async (url) => {
@@ -88,15 +70,16 @@
   // Live checks on a Mac decide as on Windows (window.__fmessRingAnywhere).
   const ringsHere = /^Win/.test(navigator.platform);
   const shouldRing = async (notification) => {
-    if (!(ringsHere || (window.__fmessDebug && window.__fmessRingAnywhere)) || notification.silent || messengerPrefs?.soundsOn === false || isMuted()) return false;
+    if (!notificationsOn || !(ringsHere || (window.__fmessDebug && window.__fmessRingAnywhere)) || notification.silent || messengerPrefs?.soundsOn === false || isMuted()) return false;
     const sound = lastSound;
-    const rings = Date.now() - sound.at > 3000 || !(await within(sound.played, 1500));
+    const noticedAt = about.get(notification.tag)?.noticedAt ?? Date.now();
+    const rings = noticedAt - sound.at > 3000 || !(await within(sound.played, 1500));
     if (rings) quietSoundsUntil = Date.now() + 3000;
     return rings;
   };
   const sendNotification = async (notification) => {
     const ring = shouldRing(notification);
-    const details = await within(messageDetails.get(String(notification.tag)) ?? Promise.resolve(null), 2000);
+    const details = about.get(notification.tag)?.details;
     // With people's pictures hidden (Privacy), notifications go without them.
     const pictures = !privacy.hideAvatars;
     const [icon, image, senderPicture, groupPicture] = await within(
@@ -117,11 +100,12 @@
     return invoke('notify', {
       id: notification.fmessId,
       title: notification.title,
-      body: notification.body,
+      body: notification.body || (notification.tag ? say('New message', 'Tin nhắn mới') : ''),
       icon: icon ?? null,
       image: image ?? null,
       message: message || null,
       sound: await ring,
+      tag: notification.tag || null,
     });
   };
 
@@ -144,27 +128,26 @@
       super();
       this.title = String(title ?? '');
       this.body = String(options.body ?? '');
-      this.tag = options.tag ?? '';
+      this.tag = String(options.tag ?? '');
       this.icon = options.icon ?? '';
       this.image = options.image ?? '';
       this.data = options.data ?? null;
       this.silent = Boolean(options.silent);
       this.onclick = this.onshow = this.onclose = this.onerror = null;
-      if (!raisingFallback) lastPageNotification = Date.now();
+      // One notification per tag, as in a browser. Messenger's tag is the
+      // message's id, which is also how fMess knows a message (15-chat-news).
       if (this.tag) {
-        if (shownTags.has(this.tag)) return;
-        shownTags.add(this.tag);
-        if (shownTags.size > 500) shownTags.delete(shownTags.values().next().value);
-        const message = pageMessages.get(String(this.tag));
-        if (message && !raisingFallback && message.sent > (pageNotifiedUpTo.get(message.thread) ?? 0)) {
-          pageNotifiedUpTo.set(message.thread, message.sent);
-        }
+        const isTelling = telling.has(this.tag);
+        if (isTelling ? telling.get(this.tag) : ledger.has(this.tag)) return;
+        if (isTelling) telling.set(this.tag, this);
+        else ledger.told(this.tag);
       }
       // The native side takes an i32 id.
       this.fmessId = nextId++ % 0x7fffffff;
       shown.set(this.fmessId, this);
       if (shown.size > 100) shown.delete(shown.keys().next().value);
-      sendNotification(this).then(
+      this.fmessSent = sendNotification(this);
+      this.fmessSent.then(
         () => this.fmessFire('show'),
         () => this.fmessFire('error'),
       );
@@ -206,10 +189,6 @@
         : query(descriptor);
   }
 
-  // facebook.com only notifies through Web Push, which embedded WebKit lacks,
-  // so new messages never reach the shim above. fMess calls this instead when
-  // the unread count in the title goes up while the window is in the
-  // background, and it notifies about the newest chat in the list.
   // A chat row reads "<name> <preview> · <age>" on screen. It also carries
   // text only screen readers get, clipped to 1px: "Active now" before the name,
   // and "Unread message:" after it when the chat is unread. Emoji are images.
@@ -246,10 +225,11 @@
     try {
       await loadModules(['ReQL', 'LSDatabaseSingleton', 'MWPIsThreadUnread']);
       const ReQL = window.require('ReQL');
-      const { threads } = (await window.require('LSDatabaseSingleton').LSDatabaseSingleton).tables;
+      const { tables } = await window.require('LSDatabaseSingleton').LSDatabaseSingleton;
+      const { threads } = tables;
       const { isThreadUnreadForViewer } = window.require('MWPIsThreadUnread');
       if (!threads || typeof isThreadUnreadForViewer !== 'function') return null;
-      return { ReQL, threads, isUnread: (chat) => isThreadUnreadForViewer(chat) && !isMutedChat(chat) };
+      return { ReQL, tables, threads, isUnread: (chat) => isThreadUnreadForViewer(chat) && !isMutedChat(chat) };
     } catch {
       return null;
     }
@@ -273,8 +253,6 @@
       const known = thread && isUnreadInMessenger ? await isUnreadInMessenger(thread).catch(() => undefined) : undefined;
       if (known ?? isUnreadChat(row)) unread.push(row);
     }
-    // Whether Messenger's copy answered: then no chat means none to count.
-    unread.fromMessenger = Boolean(isUnreadInMessenger);
     return unread;
   };
   // The number on the Dock and the taskbar: the unread ones among the inbox's
@@ -305,88 +283,3 @@
     const preview = (age > 0 ? texts.slice(1, age) : texts.slice(1)).join(' ').replace(/\s+/g, ' ');
     return { name: texts[0] ?? '', preview };
   };
-
-  // Messenger's copy of the chat a row links to: { thread, chat }, or null.
-  const chatRecord = async (row) => {
-    const thread = row.getAttribute('href')?.match(/\/t\/(\d+)/)?.[1];
-    if (!thread) return null;
-    await loadModules(['ReQL', 'LSDatabaseSingleton']);
-    const ReQL = window.require('ReQL');
-    const db = await window.require('LSDatabaseSingleton').LSDatabaseSingleton;
-    const chat = await ReQL.firstAsync(ReQL.fromTableAscending(db.tables.threads).getKeyRange(int64Key(thread)));
-    return chat ? { thread, chat } : null;
-  };
-  // Whether a chat has nothing to notify about, as Messenger's copy of it
-  // says: its newest message is your own, came in late, or Messenger
-  // notified about it already.
-  const nothingNew = ({ thread, chat }) => {
-    const me = currentUserId();
-    if (!me) return false;
-    const lastActivity = Number(int64(chat.lastActivityTimestampMs));
-    return (
-      int64(chat.snippetSenderContactId) === BigInt(me) ||
-      serverNow() - lastActivity > LATE_MS ||
-      lastActivity <= (pageNotifiedUpTo.get(thread) ?? -1)
-    );
-  };
-  // What fMess's own notification last said about each chat, and the chat's
-  // last activity then: when the count rose twice in a row, or rose again
-  // later for another reason (a computer back from sleep), the same message
-  // came up two or more times (#22). Messenger's copy keeps no id for a
-  // chat's newest message, so a notification counts as said again when the
-  // chat's last activity is the same, or when the name and preview are the
-  // same and the chat hasn't been read since (another "ok" after you read
-  // the first one is new).
-  const fallbackShown = new Map();
-  const saidAlready = (href, said, record) => {
-    const before = fallbackShown.get(href);
-    if (!before) return false;
-    const activity = record ? Number(int64(record.chat.lastActivityTimestampMs)) : null;
-    if (activity !== null && activity === before.activity) return true;
-    if (said !== before.said) return false;
-    const readUpTo = record ? Number(int64(record.chat.lastReadWatermarkTimestampMs)) : null;
-    return readUpTo === null || before.activity === null || readUpTo < before.activity;
-  };
-
-  // Facebook raises its own notifications (see MODULE_PATCHES). In case it
-  // stops doing so, notify about the newest unread chat when the count rises
-  // and Facebook stayed quiet.
-  const notifyNewestChat = async () => {
-    const links = chatLinks();
-    const unread = await unreadChats(links);
-    // A message you send from your phone in an encrypted chat can leave that
-    // chat unread here, and a computer back from sleep catches up on chats
-    // all at once; Messenger notifies about neither.
-    // With no unread chat, the newest chat is tried only when Messenger's copy
-    // couldn't be read. When it could, the chats were read or muted while
-    // fMess waited, and the newest one may be a muted group.
-    let link;
-    let record = null;
-    for (const row of unread.length || unread.fromMessenger ? unread : links.slice(0, 1)) {
-      const found = await chatRecord(row).catch(() => null);
-      if (!found || !nothingNew(found)) {
-        link = row;
-        record = found;
-        break;
-      }
-    }
-    // Messenger itself stays quiet during Do Not Disturb.
-    if (!link || isMuted() || Date.now() - lastPageNotification < 4000) return;
-    const chat = chatSummary(link);
-    const href = link.getAttribute('href');
-    const said = `${chat.name}\n${chat.preview}`;
-    if (saidAlready(href, said, record)) return;
-    fallbackShown.set(href, { said, activity: record ? Number(int64(record.chat.lastActivityTimestampMs)) : null });
-    if (fallbackShown.size > 100) fallbackShown.delete(fallbackShown.keys().next().value);
-    raisingFallback = true;
-    try {
-      const notification = new FMessNotification(chat.name || 'Messenger', {
-        body: chat.preview || say('New message', 'Tin nhắn mới'),
-        icon: link.querySelector('img')?.currentSrc,
-      });
-      notification.onclick = () => chatLinks().find((row) => row.getAttribute('href') === href)?.click();
-    } finally {
-      raisingFallback = false;
-    }
-  };
-

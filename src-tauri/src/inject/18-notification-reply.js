@@ -3,7 +3,7 @@
     const notification = shown.get(id);
     window.focus();
     if (notification) notification.fmessFire('click');
-    else if (thread) chatLinks().find((row) => new RegExp(`/t/${thread}/?$`).test(row.getAttribute('href')))?.click();
+    else if (thread) openThread(thread);
   };
 
   // Replying from a notification, as in the old app. Messenger sends what is
@@ -21,10 +21,7 @@
     // Messenger's own handler for the notification knows the chat's kind.
     const notification = shown.get(id);
     if (notification) return notification.fmessFire('click');
-    const row = chatLinks().find((link) => new RegExp(`/t/${thread}/?$`).test(link.getAttribute('href')));
-    if (row) return row.click();
-    history.pushState(null, '', `/messages/t/${thread}/`);
-    dispatchEvent(new PopStateEvent('popstate'));
+    openThread(thread);
   };
   // One reply at a time: a second one opens its chat, which would take the
   // message box from a first one still typing.

@@ -5,7 +5,7 @@
   // for the chat under the pointer; fMess reads ahead, with the same calls,
   // for the chats at the top of the list. Reading ahead opens no chat, so nothing is marked
   // as seen, and the older messages it brings in raise no notification
-  // (Messenger notifies only for messages newer than any it has seen).
+  // (only recent ones do, each once: 15-chat-news).
   const WARM = {
     chats: 12,
     messages: 40, // a window's worth, and some to scroll up through

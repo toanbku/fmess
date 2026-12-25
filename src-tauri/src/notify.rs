@@ -1,3 +1,5 @@
+use std::{collections::VecDeque, sync::Mutex};
+
 use serde::Deserialize;
 use tauri::{AppHandle, Manager, Runtime};
 use tauri_plugin_notification::NotificationExt;
@@ -28,10 +30,35 @@ pub struct Group {
     picture: Option<String>,
 }
 
+/// The tags of the notifications shown since fMess started, the newest ones: a
+/// message's is its id. The page tells of each message once (15-chat-news.js),
+/// but one that reloads before it has noted that tells it again, and so may a
+/// second window with Messenger in it.
+struct Shown(VecDeque<String>);
+
+static SHOWN: Mutex<Shown> = Mutex::new(Shown(VecDeque::new()));
+
+impl Shown {
+    const KEPT: usize = 500;
+
+    /// Notes the tag; false when it was there already.
+    fn add(&mut self, tag: &str) -> bool {
+        if self.0.iter().any(|shown| shown == tag) {
+            return false;
+        }
+        if self.0.len() == Self::KEPT {
+            self.0.pop_front();
+        }
+        self.0.push_back(tag.to_owned());
+        true
+    }
+}
+
 /// Called by inject.js whenever the page creates a web `Notification`. `icon`
 /// is its picture and `image` a photo in the message (base64); `message`
 /// says who wrote in which chat, when the page knows. `sound`: it rings with
-/// the system's sound (Windows only; see inject.js shouldRing).
+/// the system's sound (Windows only; see inject.js shouldRing). `tag`: what it
+/// is about; each is shown once.
 // A command's arguments are the fields the page sends.
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
@@ -44,7 +71,15 @@ pub async fn notify<R: Runtime>(
     image: Option<String>,
     message: Option<Message>,
     sound: Option<bool>,
+    tag: Option<String>,
 ) -> Result<(), String> {
+    let settings = settings::current(&app);
+    if !settings.notifications {
+        return Ok(());
+    }
+    if tag.is_some_and(|tag| !SHOWN.lock().unwrap().add(&tag)) {
+        return Ok(());
+    }
     #[cfg(debug_assertions)]
     eprintln!(
         "[fmess] notify #{id}: {title} (thread {:?}, group {}, sound {})",
@@ -52,10 +87,6 @@ pub async fn notify<R: Runtime>(
         message.as_ref().is_some_and(|message| message.group.is_some()),
         sound.unwrap_or(false)
     );
-    let settings = settings::current(&app);
-    if !settings.notifications {
-        return Ok(());
-    }
     // What a notification says when it may not show the sender and message.
     let new_message = pick(Lang::from_setting(settings.language.as_deref()), "New message", "Tin nhắn mới");
     #[cfg(target_os = "macos")]
@@ -595,5 +626,25 @@ mod communication {
             }
         });
         center.getDeliveredNotificationsWithCompletionHandler(&remove);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tag_is_shown_once() {
+        let mut shown = Shown(VecDeque::new());
+        assert!(shown.add("mid.1"));
+        assert!(shown.add("mid.2"));
+        assert!(!shown.add("mid.1"));
+        for n in 3..Shown::KEPT + 3 {
+            assert!(shown.add(&format!("mid.{n}")));
+        }
+        // Only the newest are kept.
+        assert_eq!(shown.0.len(), Shown::KEPT);
+        assert!(!shown.add("mid.3"));
+        assert!(shown.add("mid.1"));
     }
 }

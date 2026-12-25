@@ -133,6 +133,7 @@
     } catch {}
     privacy.blockTyping = Boolean(next.blockTyping);
     language = next.lang;
+    notificationsOn = next.notifications !== false;
     setHideAvatars(Boolean(next.hideAvatars));
     setRedactMode(Boolean(next.redactMode));
     setSpellCheck(next.spellCheck !== false);

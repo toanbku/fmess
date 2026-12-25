@@ -204,8 +204,7 @@ the page's process started (`ps -o lstart -p <WebContent pid>`).
   Windows VM). Settings → Send Test Notification rings; one message rings once;
   Do Not Disturb or Messenger's sounds off: silent.
 - A real night's sleep (the morning after: send a message, it goes).
-- A muted group: Messenger doesn't notify for it, and fMess's own notification
-  leaves muted chats out (14-notifications, unread chats); needs someone to write
+- A muted group: no notification (15-chat-news, mayTell); needs someone to write
   in a muted group.
 - Messages waiting at "Sending" go out after a reload: needs a chat you may send
   test messages to.

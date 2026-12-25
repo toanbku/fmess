@@ -16,7 +16,7 @@
       return Date.now();
     }
   };
-  // Messages that arrive this late aren't news (see isOldNews).
+  // Messages that arrive this late aren't news (see 15-chat-news).
   const LATE_MS = 2 * 60 * 1000;
 
   // The rest of Messenger's Preferences (⋯ → Preferences) belong to the
