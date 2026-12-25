@@ -8,7 +8,6 @@
 //! picture was chosen, the macOS menu bar has fMess's mark in one colour
 //! instead, whatever the theme, to match the icons beside it.
 
-#[cfg(target_os = "macos")]
 use std::borrow::Cow;
 #[cfg(windows)]
 use std::path::Path;
@@ -25,7 +24,7 @@ use crate::{
 /// Larger than any icon needs to be. The picture also goes into the script of
 /// every page load, for the loading screen, so it must stay small.
 const MAX_CUSTOM_SIZE: usize = 1024 * 1024;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 const SMALL_MAX: u32 = 256;
 #[cfg(windows)]
 const ICO_SIZES: &[u32] = &[16, 24, 32, 48, 64, 256];
@@ -70,6 +69,22 @@ fn custom_path<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
 /// The chosen picture, while one is chosen and can still be read.
 pub fn custom<R: Runtime>(app: &AppHandle<R>) -> Option<Vec<u8>> {
     settings::current(app).custom_icon.then(|| fs::read(custom_path(app)?).ok()).flatten()
+}
+
+/// The logo to show on the startup splash screen: a custom picture if chosen,
+/// otherwise the active theme's icon when enabled (none falls back to fMess).
+pub fn splash_logo<R: Runtime>(app: &AppHandle<R>) -> Option<Cow<'static, [u8]>> {
+    if let Some(bytes) = custom(app) {
+        return Some(Cow::Owned(bytes));
+    }
+    let (bytes, own) = icon(theme(app).as_deref());
+    own.is_some().then_some(Cow::Borrowed(bytes))
+}
+
+/// The active icon for initializing a new window before it becomes visible.
+#[cfg(not(target_os = "macos"))]
+pub fn initial_window_icon<R: Runtime>(app: &AppHandle<R>) -> Option<Image<'static>> {
+    active_icon(app).map(|active| active.image)
 }
 
 /// Stable 64-bit FNV-1a hash for naming cached taskbar `.ico` files.
@@ -254,6 +269,55 @@ fn encode_png(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
     Some(buf)
 }
 
+/// Trims macOS-style transparent padding around built-in theme icons so they
+/// fill the Windows taskbar button footprint like native Windows apps.
+#[cfg(any(windows, test))]
+fn trim_padding(image: &Image<'_>) -> Image<'static> {
+    let w = image.width();
+    let h = image.height();
+    let rgba = image.rgba();
+    if w == 0 || h == 0 || rgba.len() < (w as usize * h as usize * 4) {
+        return Image::new_owned(rgba.to_vec(), w, h);
+    }
+    let (mut min_x, mut min_y, mut max_x, mut max_y) = (w, h, 0u32, 0u32);
+    let mut found = false;
+    for y in 0..h {
+        let row = (y * w * 4) as usize;
+        for x in 0..w {
+            if rgba[row + (x * 4 + 3) as usize] >= 24 {
+                found = true;
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x);
+                max_y = max_y.max(y);
+            }
+        }
+    }
+    if !found {
+        return Image::new_owned(rgba.to_vec(), w, h);
+    }
+    let bw = max_x - min_x + 1;
+    let bh = max_y - min_y + 1;
+    if bw as f64 / w as f64 >= 0.95 && bh as f64 / h as f64 >= 0.95 {
+        return Image::new_owned(rgba.to_vec(), w, h);
+    }
+    let side = bw.max(bh).min(w).min(h);
+    let cx = (min_x as i64 + max_x as i64 + 1) / 2;
+    let cy = (min_y as i64 + max_y as i64 + 1) / 2;
+    let start_x = (cx - side as i64 / 2).clamp(0, (w - side) as i64) as u32;
+    let start_y = (cy - side as i64 / 2).clamp(0, (h - side) as i64) as u32;
+    let mut cropped = vec![0u8; (side * side * 4) as usize];
+    for y in 0..side {
+        let src_off = (((start_y + y) * w + start_x) * 4) as usize;
+        let dst_off = (y * side * 4) as usize;
+        let len = (side * 4) as usize;
+        cropped[dst_off..dst_off + len].copy_from_slice(&rgba[src_off..src_off + len]);
+    }
+    let target = w.min(SMALL_MAX);
+    let resized = resize_rgba(&cropped, side, side, target);
+    Image::new_owned(resized, target, target)
+}
+
 #[cfg(not(target_os = "macos"))]
 fn cap_small(image: Image<'static>) -> Image<'static> {
     #[cfg(windows)]
@@ -302,10 +366,15 @@ fn active_icon<R: Runtime>(app: &AppHandle<R>) -> Option<ActiveIcon> {
     let theme_name = theme(app);
     let (bytes, own) = icon(theme_name.as_deref());
     let image = Image::from_bytes(bytes).ok()?;
+    #[cfg(windows)]
+    let image = trim_padding(&image);
+    let image = cap_small(image);
     // Themes without an icon of their own show fMess's.
     let key = theme_name.filter(|_| own.is_some());
+    #[cfg(windows)]
+    let key = key.map(|k| format!("{k}.{:08x}", fnv1a_64(image.rgba())));
     let png = key.is_some().then(|| bytes.to_vec());
-    Some(ActiveIcon { key, image: cap_small(image), png })
+    Some(ActiveIcon { key, image, png })
 }
 
 /// The active icon's variant key (`default` for fMess's own) and PNG bytes for
@@ -615,7 +684,7 @@ fn set_dock_icon(picture: Option<Cow<'static, [u8]>>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{encode_ico, encode_png, fnv1a_64, icon, resize_rgba, PNG_MAGIC};
+    use super::{encode_ico, encode_png, fnv1a_64, icon, resize_rgba, trim_padding, PNG_MAGIC};
     use crate::themes::BUILT_IN;
     use tauri::image::Image;
 
@@ -693,5 +762,23 @@ mod tests {
             expected_offset += len;
         }
         assert_eq!(ico.len(), expected_offset);
+    }
+
+    #[test]
+    fn trim_padding_expands_padded_icon() {
+        let (w, h) = (100u32, 100u32);
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        for y in 10..90 {
+            for x in 10..90 {
+                let idx = ((y * w + x) * 4) as usize;
+                rgba[idx..idx + 4].copy_from_slice(&[0x1d, 0xaa, 0x61, 0xff]);
+            }
+        }
+        let image = Image::new_owned(rgba, w, h);
+        let trimmed = trim_padding(&image);
+        assert_eq!((trimmed.width(), trimmed.height()), (100, 100));
+        // Previously transparent border pixels are now filled.
+        assert_eq!(trimmed.rgba()[3], 255);
+        assert_eq!(&trimmed.rgba()[..4], &[0x1d, 0xaa, 0x61, 0xff]);
     }
 }

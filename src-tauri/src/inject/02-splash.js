@@ -47,7 +47,8 @@
     `;
     const splash = document.createElement('div');
     splash.id = 'fmess-splash';
-    splash.innerHTML = `<img alt="" src="${window.__fmessSplashLogo}"><span>fMess</span><i></i>`;
+    splash.innerHTML = `<img alt="" src="${window.__fmessSplashLogo}"><span></span><i></i>`;
+    splash.querySelector('span').textContent = window.__fmessSplashName || 'fMess';
     withRoot((root) => root.append(splashStyle, splash));
     const shownAt = Date.now();
     let firstRowAt = 0;

@@ -74,7 +74,17 @@ pub fn create_main_window<R: Runtime>(app: &AppHandle<R>, settings: &Settings) -
     let builder = builder
         .title_bar_style(tauri::TitleBarStyle::Overlay)
         .hidden_title(true);
+    // The theme's icon from the first moment. The window isn't kept hidden until
+    // its taskbar button has it too: it would show only once WebView2 is there,
+    // half a second later or more, with nothing to say that fMess is opening.
+    #[cfg(not(target_os = "macos"))]
+    let builder = match icon::initial_window_icon(app) {
+        Some(initial_icon) => builder.icon(initial_icon)?,
+        None => builder,
+    };
     let window = configure(builder, app, MAIN_WINDOW).build()?;
+    #[cfg(windows)]
+    icon::apply_to(&window);
     #[cfg(target_os = "macos")]
     draw_at_screen_rate(&window);
     #[cfg(windows)]
@@ -422,10 +432,11 @@ fn initialization_script<R: Runtime>(app: &AppHandle<R>) -> String {
         Some(_) => "false",
         None => "null",
     };
-    let custom = icon::custom(app);
-    let logo = custom.as_deref().unwrap_or(SPLASH_LOGO);
+    let splash = icon::splash_logo(app);
+    let logo = splash.as_deref().unwrap_or(SPLASH_LOGO);
     let logo_type = if logo.starts_with(&[0, 0, 1, 0]) { "image/x-icon" } else { "image/png" };
     let logo = base64::engine::general_purpose::STANDARD.encode(logo);
+    let splash_name = serde_json::json!(settings.app_name());
     let debug = cfg!(debug_assertions);
     format!(
         "window.__fmessTitleBarInset = {TITLE_BAR_INSET};\n\
@@ -433,6 +444,7 @@ fn initialization_script<R: Runtime>(app: &AppHandle<R>) -> String {
          window.__fmessSettings = {};\n\
          window.__fmessDark = {dark};\n\
          window.__fmessSplashLogo = 'data:{logo_type};base64,{logo}';\n\
+         window.__fmessSplashName = {splash_name};\n\
          {INJECTED_SCRIPT}",
         settings::page_settings_at_start(app, &settings)
     )
