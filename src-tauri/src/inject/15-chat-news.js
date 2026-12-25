@@ -262,13 +262,16 @@
   // for the group).
   const decideOther = async (db, chat, key, messages) => {
     const thread = threadOf(chat);
+    // Answering reads a chat, though an encrypted one answered on the phone can
+    // stay unread here.
+    const answeredAt = Math.max(0, ...messages.filter((message) => isMine(message.senderId)).map(sentAt));
     const isNews =
       !isMine(chat.snippetSenderContactId) &&
       isInInbox(chat) &&
       mayTell(chat) &&
       !isMuted() &&
       db.isUnread(chat) &&
-      ledger.toldAt(thread) <= readUpTo(chat) &&
+      ledger.toldAt(thread) <= Math.max(readUpTo(chat), answeredAt) &&
       (messages.some((message) => momentIn(message, sentAt(message)) === key) || (await isNewLine(db, chat, messages)));
     if (!isNews) return ledger.quiet(key);
     const sender = chat.snippetSenderContactId ?? chat.threadKey;

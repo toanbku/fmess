@@ -476,6 +476,16 @@ for (const [name, compose] of Object.entries({
 }
 {
   const { c, p } = await ready();
+  p.message(10, 'hi', { encrypted: true });
+  await c.pass(10_000);
+  p.message(10, 'yes', { encrypted: true, senderId: 1 });
+  await c.pass(10_000);
+  p.activity(10, 'Reacted ❤');
+  await c.pass(60_000);
+  check('a reaction to your answer from the phone, the chat still unread here', c.said(), ['Friend 10: hi', 'Friend 10: Reacted ❤']);
+}
+{
+  const { c, p } = await ready();
   p.list = [{ id: 10, name: 'An', line: 'Reacted ❤ to your message' }];
   p.activity(10, undefined);
   await c.pass(60_000);
