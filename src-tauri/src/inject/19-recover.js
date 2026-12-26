@@ -27,7 +27,7 @@
   //    with its window in use, as starting brings it to the front, and not
   //    again until a chat has loaded (or for 12 hours): one that Messenger
   //    can never load isn't helped by it. If it may not (it did under 30 minutes
-  //    ago, or a call is on), a reload, once.
+  //    ago, or a call is on), a reload, at most every CHATS_ERROR_AGAIN_MS.
   //    Ctrl+R doesn't wait for that: with them stuck ASKED_MS, it starts fMess
   //    again too.
   // A reload waits for an empty message box (a message being typed is let be
