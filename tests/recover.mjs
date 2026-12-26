@@ -50,7 +50,6 @@ function world({ online = true, stored = null } = {}) {
   }
   // In use, unless a test says otherwise.
   w.focused = true;
-  w.kept = new Map();
   const storage = new Map(stored ? [['fmess.recovered', JSON.stringify(stored(w.now))]] : []);
   const window = Object.assign(new EventTarget(), { WebSocket: FakeSocket, __fmessDebug: true, __fmessErrors: w.notes, opener: null });
   w.window = window;
@@ -64,9 +63,12 @@ function world({ online = true, stored = null } = {}) {
   const invoke = async (command, args) => {
     if (command === 'screen_on') return w.screen;
     if (command === 'chats_stuck') return void (w.stuck = args.stuck);
-    if (command !== 'restart_for_stuck_chats' || !w.restartAllowed) return false;
+    if (command === 'chats_loaded') return void (w.inVain = false);
+    if (command !== 'restart_for_stuck_chats') return null;
+    if (w.inVain) return 'in vain';
+    if (!w.restartAllowed) return 'not now';
     w.restarts += 1;
-    return true;
+    return 'started';
   };
   const box = { isContentEditable: true, get textContent() { return w.typing; } };
   const env = {
@@ -80,7 +82,6 @@ function world({ online = true, stored = null } = {}) {
       return { ok: true };
     },
     sessionStorage: { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v) },
-    localStorage: { getItem: (k) => w.kept.get(k) ?? null, setItem: (k, v) => w.kept.set(k, String(v)), removeItem: (k) => w.kept.delete(k) },
     location: { reload: () => (w.reloads += 1), get pathname() { return w.path; } },
     document: {
       hasFocus: () => w.focused,
@@ -358,7 +359,7 @@ const MIN = 60_000;
   const w = world();
   w.path = '/messages/e2ee/t/123/';
   w.chat = 'spinning';
-  w.kept.set('fmess.restartedForChats', String(w.now - MIN));
+  w.inVain = true;
   await w.advance(3 * 60 * MIN);
   const again = w.restarts + w.reloads;
   w.chat = 'messages';

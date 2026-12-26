@@ -90,6 +90,7 @@ fn main() {
             recover::restart_for_stuck_chats,
             recover::screen_on,
             recover::chats_stuck,
+            recover::chats_loaded,
         ])
         .on_menu_event(menu::handle)
         .setup(|app| {

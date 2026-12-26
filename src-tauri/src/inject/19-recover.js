@@ -25,8 +25,8 @@
   //    and fMess starts again (recover.rs): seen after a reload that a Mac's
   //    dark wake cut short (below), and no later reload brings them back. Only
   //    with its window in use, as starting brings it to the front, and not
-  //    again until a chat has loaded (or IN_VAIN_MS): one that Messenger can
-  //    never load isn't helped by it. If it may not (it did under 30 minutes
+  //    again until a chat has loaded (or for 12 hours): one that Messenger
+  //    can never load isn't helped by it. If it may not (it did under 30 minutes
   //    ago, or a call is on), a reload, once.
   //    Ctrl+R doesn't wait for that: with them stuck ASKED_MS, it starts fMess
   //    again too.
@@ -59,7 +59,6 @@
     chatStuckMs: 60_000,
     askedMs: 10_000,
     lookMs: 3_000,
-    inVainMs: 12 * 60 * 60_000,
   };
   const STUCK = 'encrypted chats stuck';
   const HANGS = "encrypted chats' worker hangs";
@@ -152,9 +151,8 @@
     // language's text is matched.
     return rows.length >= 3 && rows.every((row) => row.innerText.split('\n').filter((line) => line.trim()).length <= 1);
   };
-  // When fMess last started again for stuck chats, until one shows its messages.
-  const RESTARTED = 'fmess.restartedForChats';
-  const restartedInVain = () => Date.now() - Number(localStorage.getItem(RESTARTED) || 0) < RECOVER.inVainMs;
+  // Starting again didn't help the last time, and no chat has loaded since.
+  let inVain = false;
   // Reloads for `reason` as soon as it may.
   const recover = (reason) => {
     if (recovering || window.opener) return;
@@ -164,7 +162,7 @@
     const recent = last && Date.now() - last.at < again && (!chats || last.reason === reason);
     // Stuck: what holds them outlives reloads, so fMess starts again.
     const restart = reason === STUCK;
-    if (restart && restartedInVain()) return;
+    if (restart && inVain) return;
     if (recent && !restart) {
       recoverNote(`not again so soon: ${reason}`);
       return;
@@ -193,11 +191,10 @@
       if (awake && !typing() && navigator.onLine !== false && (await answering())) {
         if (restart) {
           recoverNote('starting fMess again');
-          localStorage.setItem(RESTARTED, Date.now());
-          const started = await invoke('restart_for_stuck_chats', { reason }).catch(() => false);
-          if (started) return;
-          localStorage.removeItem(RESTARTED);
-          if (recent) {
+          const answer = await invoke('restart_for_stuck_chats', { reason }).catch(() => 'not now');
+          if (answer === 'started') return;
+          inVain = answer === 'in vain';
+          if (inVain || recent) {
             recoverNote(`not again so soon: ${reason}`);
             recovering = false;
             return;
@@ -228,10 +225,15 @@
     // Looks at the open chat, and tells fMess's native side when Ctrl+R is to
     // start it again. At first too: the page before this one may have said so.
     let told = null;
+    let toldLoaded = false;
     const look = (now = Date.now()) => {
       if (!openChatStuck() || navigator.onLine === false) chatStuckSince = 0;
       else chatStuckSince ||= now;
-      if (openChatLoaded()) localStorage.removeItem(RESTARTED);
+      if ((inVain || !toldLoaded) && openChatLoaded()) {
+        toldLoaded = true;
+        inVain = false;
+        invoke('chats_loaded').catch(() => {});
+      }
       const stuck = [stuckSince, chatStuckSince].some((since) => since && now - since >= RECOVER.askedMs);
       if (stuck === told) return;
       told = stuck;
@@ -249,7 +251,7 @@
       if (recovering) return;
       if (slept >= RECOVER.sleptMs) return recover(`slept ${Math.round(slept / 1000)} s`);
       const stuck = (stuckSince && now - stuckSince >= RECOVER.stuckMs) || (chatStuckSince && now - chatStuckSince >= RECOVER.chatStuckMs);
-      if (stuck && document.hasFocus() && !restartedInVain()) return recover(STUCK);
+      if (stuck && document.hasFocus() && !inVain) return recover(STUCK);
       const dead = deadSockets(now);
       if (!dead.length || !(await answering())) {
         answeringSince = 0;

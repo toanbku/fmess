@@ -40,6 +40,10 @@ pub fn screen_on() -> bool {
 
 const RESTART_EVERY_SECS: u64 = 30 * 60;
 
+/// The same while no encrypted chat has loaded since: starting again didn't
+/// help (a chat Messenger can never load, say).
+const RESTART_IN_VAIN_SECS: u64 = 12 * 60 * 60;
+
 /// How long after a restart a start still counts as that one.
 const RESTARTED_WITHIN_SECS: u64 = 60;
 
@@ -56,15 +60,23 @@ fn file<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
     app.path().app_data_dir().ok().map(|dir| dir.join("last-chats-restart"))
 }
 
-fn since_last_restart<R: Runtime>(app: &AppHandle<R>) -> Option<u64> {
-    let last = fs::read_to_string(file(app)?).ok()?.trim().parse().ok()?;
-    Some(now().saturating_sub(last))
+/// When fMess last started again, and whether no encrypted chat has loaded
+/// since: "1798168757 waiting", then "1798168757". (Not in the page's
+/// localStorage: Facebook clears keys it doesn't know.)
+fn parse(text: &str) -> Option<(u64, bool)> {
+    let mut words = text.split_whitespace();
+    let at = words.next()?.parse().ok()?;
+    Some((at, words.next() == Some("waiting")))
+}
+
+fn last_restart<R: Runtime>(app: &AppHandle<R>) -> Option<(u64, bool)> {
+    parse(&fs::read_to_string(file(app)?).ok()?)
 }
 
 /// Whether this start of fMess is a restart from here: its window shows, also
 /// when fMess first started hidden at login (a restart keeps the arguments).
 pub fn just_restarted<R: Runtime>(app: &AppHandle<R>) -> bool {
-    since_last_restart(app).is_some_and(|secs| secs < RESTARTED_WITHIN_SECS)
+    last_restart(app).is_some_and(|(at, _)| now().saturating_sub(at) < RESTARTED_WITHIN_SECS)
 }
 
 /// Starts fMess again, unless that would cut off a call (its window is a popup)
@@ -74,7 +86,7 @@ fn restart<R: Runtime>(app: &AppHandle<R>, reason: &str) -> bool {
         eprintln!("[fmess] not starting again with a call or popup open: {reason}");
         return false;
     }
-    if !file(app).is_some_and(|file| fs::write(file, now().to_string()).is_ok()) {
+    if !file(app).is_some_and(|file| fs::write(file, format!("{} waiting", now())).is_ok()) {
         return false;
     }
     eprintln!("[fmess] starting again: {reason}");
@@ -82,15 +94,34 @@ fn restart<R: Runtime>(app: &AppHandle<R>, reason: &str) -> bool {
     true
 }
 
-/// Called by the Messenger page. Returns false when fMess started again for
-/// this too recently, or can't now.
+/// Called by the Messenger page: "started"; "in vain" when the last time
+/// didn't help; or "not now", so soon after it or with a call open.
 #[tauri::command]
-pub fn restart_for_stuck_chats<R: Runtime>(app: AppHandle<R>, reason: String) -> bool {
-    if since_last_restart(&app).is_some_and(|secs| secs < RESTART_EVERY_SECS) {
-        eprintln!("[fmess] not starting again so soon: {reason}");
-        return false;
+pub fn restart_for_stuck_chats<R: Runtime>(app: AppHandle<R>, reason: String) -> &'static str {
+    if let Some((at, waiting)) = last_restart(&app) {
+        let ago = now().saturating_sub(at);
+        if waiting && ago < RESTART_IN_VAIN_SECS {
+            eprintln!("[fmess] not starting again, it didn't help: {reason}");
+            return "in vain";
+        }
+        if ago < RESTART_EVERY_SECS {
+            eprintln!("[fmess] not starting again so soon: {reason}");
+            return "not now";
+        }
     }
-    restart(&app, &reason)
+    if restart(&app, &reason) {
+        "started"
+    } else {
+        "not now"
+    }
+}
+
+/// An encrypted chat shows its messages: the last restart, if any, helped.
+#[tauri::command]
+pub fn chats_loaded<R: Runtime>(app: AppHandle<R>) {
+    if let (Some((at, true)), Some(file)) = (last_restart(&app), file(&app)) {
+        let _ = fs::write(file, at.to_string());
+    }
 }
 
 /// The page says whether its encrypted chats are stuck, for the next Ctrl+R.
@@ -104,4 +135,17 @@ pub fn chats_stuck(stuck: bool) {
 /// it doesn't matter when it last did.
 pub fn restart_instead_of_reload<R: Runtime>(app: &AppHandle<R>) -> bool {
     CHATS_STUCK.swap(false, Ordering::Relaxed) && restart(app, "Reload with encrypted chats stuck")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse;
+
+    #[test]
+    fn reads_the_last_restart() {
+        assert_eq!(parse("1798168757"), Some((1798168757, false)));
+        assert_eq!(parse("1798168757 waiting\n"), Some((1798168757, true)));
+        assert_eq!(parse(""), None);
+        assert_eq!(parse("soon"), None);
+    }
 }

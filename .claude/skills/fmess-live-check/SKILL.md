@@ -182,9 +182,8 @@ page's first 30 s; a reload when Messenger reports that hang twice in two
 minutes; and when an open encrypted chat spins 60 s with no message, or every
 encrypted chat in the list stays blank 90 s, fMess starts again (recover.rs).
 By itself only with its window in use (starting takes the focus), at most every
-30 minutes (`last-chats-restart` in the app's data folder) and not again until
-an encrypted chat has loaded (localStorage `fmess.restartedForChats`): clear
-both before testing. Not with a call open: then a reload. Ctrl+R with a
+30 minutes, and not for 12 hours until an encrypted chat has loaded
+(`last-chats-restart` in the app's data folder: delete it before testing). Not with a call open: then a reload. Ctrl+R with a
 chat stuck 10 s starts fMess again too.
 
 What holds them (seen live on 2026-12-26): the Mac slept 3 s into a reload, and

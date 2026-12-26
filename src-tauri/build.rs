@@ -57,6 +57,7 @@ fn main() {
                 "restart_for_stuck_chats",
                 "screen_on",
                 "chats_stuck",
+                "chats_loaded",
             ])),
     )
     .expect("failed to run tauri-build");
