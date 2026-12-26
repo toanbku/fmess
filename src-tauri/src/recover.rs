@@ -15,7 +15,7 @@ use std::{
 
 use tauri::{AppHandle, Manager, Runtime};
 
-use crate::{webview::POPUP_PREFIX, MAIN_WINDOW};
+use crate::webview::POPUP_PREFIX;
 
 /// Whether the screen is on. It stays off while a Mac wakes in the dark (lid
 /// shut, for mail or backups) and is about to sleep again: no time to reload
@@ -52,27 +52,19 @@ fn now() -> u64 {
         .map_or(0, |elapsed| elapsed.as_secs())
 }
 
-/// When fMess last started again, and whether its window was hidden then:
-/// "1798168757", or "1798168757 hidden".
-fn parse(text: &str) -> Option<(u64, bool)> {
-    let mut words = text.split_whitespace();
-    let at = words.next()?.parse().ok()?;
-    Some((at, words.next() == Some("hidden")))
-}
-
 fn file<R: Runtime>(app: &AppHandle<R>) -> Option<PathBuf> {
     app.path().app_data_dir().ok().map(|dir| dir.join("last-chats-restart"))
 }
 
-fn last_restart<R: Runtime>(app: &AppHandle<R>) -> Option<(u64, bool)> {
-    parse(&fs::read_to_string(file(app)?).ok()?)
+fn since_last_restart<R: Runtime>(app: &AppHandle<R>) -> Option<u64> {
+    let last = fs::read_to_string(file(app)?).ok()?.trim().parse().ok()?;
+    Some(now().saturating_sub(last))
 }
 
-/// For the main window as fMess starts: whether it was hidden, if this start
-/// is a restart from here. The window comes back as it was.
-pub fn hidden_before_restart<R: Runtime>(app: &AppHandle<R>) -> Option<bool> {
-    let (at, hidden) = last_restart(app)?;
-    (now().saturating_sub(at) < RESTARTED_WITHIN_SECS).then_some(hidden)
+/// Whether this start of fMess is a restart from here: its window shows, also
+/// when fMess first started hidden at login (a restart keeps the arguments).
+pub fn just_restarted<R: Runtime>(app: &AppHandle<R>) -> bool {
+    since_last_restart(app).is_some_and(|secs| secs < RESTARTED_WITHIN_SECS)
 }
 
 /// Starts fMess again, unless that would cut off a call (its window is a popup)
@@ -82,11 +74,7 @@ fn restart<R: Runtime>(app: &AppHandle<R>, reason: &str) -> bool {
         eprintln!("[fmess] not starting again with a call or popup open: {reason}");
         return false;
     }
-    let hidden = app
-        .get_webview_window(MAIN_WINDOW)
-        .is_some_and(|window| !window.is_visible().unwrap_or(true));
-    let note = format!("{}{}", now(), if hidden { " hidden" } else { "" });
-    if !file(app).is_some_and(|file| fs::write(file, note).is_ok()) {
+    if !file(app).is_some_and(|file| fs::write(file, now().to_string()).is_ok()) {
         return false;
     }
     eprintln!("[fmess] starting again: {reason}");
@@ -98,7 +86,7 @@ fn restart<R: Runtime>(app: &AppHandle<R>, reason: &str) -> bool {
 /// this too recently, or can't now.
 #[tauri::command]
 pub fn restart_for_stuck_chats<R: Runtime>(app: AppHandle<R>, reason: String) -> bool {
-    if last_restart(&app).is_some_and(|(at, _)| now().saturating_sub(at) < RESTART_EVERY_SECS) {
+    if since_last_restart(&app).is_some_and(|secs| secs < RESTART_EVERY_SECS) {
         eprintln!("[fmess] not starting again so soon: {reason}");
         return false;
     }
@@ -116,17 +104,4 @@ pub fn chats_stuck(stuck: bool) {
 /// it doesn't matter when it last did.
 pub fn restart_instead_of_reload<R: Runtime>(app: &AppHandle<R>) -> bool {
     CHATS_STUCK.swap(false, Ordering::Relaxed) && restart(app, "Reload with encrypted chats stuck")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::parse;
-
-    #[test]
-    fn reads_the_last_restart() {
-        assert_eq!(parse("1798168757"), Some((1798168757, false)));
-        assert_eq!(parse("1798168757 hidden\n"), Some((1798168757, true)));
-        assert_eq!(parse(""), None);
-        assert_eq!(parse("soon"), None);
-    }
 }

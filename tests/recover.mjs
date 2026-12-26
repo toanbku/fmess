@@ -48,6 +48,9 @@ function world({ online = true, stored = null } = {}) {
       this.dispatchEvent(new Event('close'));
     }
   }
+  // In use, unless a test says otherwise.
+  w.focused = true;
+  w.kept = new Map();
   const storage = new Map(stored ? [['fmess.recovered', JSON.stringify(stored(w.now))]] : []);
   const window = Object.assign(new EventTarget(), { WebSocket: FakeSocket, __fmessDebug: true, __fmessErrors: w.notes, opener: null });
   w.window = window;
@@ -77,8 +80,10 @@ function world({ online = true, stored = null } = {}) {
       return { ok: true };
     },
     sessionStorage: { getItem: (k) => storage.get(k) ?? null, setItem: (k, v) => storage.set(k, v) },
+    localStorage: { getItem: (k) => w.kept.get(k) ?? null, setItem: (k, v) => w.kept.set(k, String(v)), removeItem: (k) => w.kept.delete(k) },
     location: { reload: () => (w.reloads += 1), get pathname() { return w.path; } },
     document: {
+      hasFocus: () => w.focused,
       get activeElement() { return w.typing ? box : null; },
       // The chat list's encrypted chats: rows of text.
       querySelectorAll: () => w.rows.map((innerText) => ({ innerText, getBoundingClientRect: () => ({ width: 300 }) })),
@@ -282,14 +287,15 @@ const MIN = 60_000;
   };
   hang();
   await w.advance(30_000);
-  const once = w.restarts;
+  const once = w.reloads;
   hang();
   await w.advance(30_000);
-  check("Messenger's worker hangs twice: fMess starts again", once === 0 && w.reloads === 0 && w.restarts === 1, { once, reloads: w.reloads, restarts: w.restarts, notes: w.notes });
+  check("Messenger's worker hangs twice: a reload", once === 0 && w.reloads === 1 && w.restarts === 0, { once, reloads: w.reloads, restarts: w.restarts, notes: w.notes });
 }
 {
   // Stuck again within 10 minutes of reloading for it: fMess starts again.
   const w = world({ stored: (now) => ({ at: now - 3 * MIN, reason: 'encrypted chats stuck' }) });
+  w.rows = ['Ann', 'Bob', 'Cy'];
   w.page.recover('encrypted chats stuck');
   await w.advance(30_000);
   check('stuck again right after a reload for it: fMess starts again', w.reloads === 0 && w.restarts === 1, { reloads: w.reloads, restarts: w.restarts, notes: w.notes });
@@ -298,6 +304,7 @@ const MIN = 60_000;
   // The native side says no (it started again under 30 minutes ago).
   const w = world({ stored: (now) => ({ at: now - 3 * MIN, reason: 'encrypted chats stuck' }) });
   w.restartAllowed = false;
+  w.rows = ['Ann', 'Bob', 'Cy'];
   w.page.recover('encrypted chats stuck');
   await w.advance(60_000);
   check('…but not again within 30 minutes, and no reload loop', w.reloads === 0 && w.restarts === 0 && w.notes.some((n) => n.includes('not again so soon')), { reloads: w.reloads, notes: w.notes });
@@ -323,6 +330,53 @@ const MIN = 60_000;
   w.typing = '';
   await w.advance(10_000);
   check('…but not while typing', whileTyping === 0 && w.restarts === 1, { whileTyping, restarts: w.restarts, notes: w.notes });
+}
+{
+  // It loads while fMess is about to start again (a slow network).
+  const w = world();
+  w.path = '/messages/e2ee/t/123/';
+  w.chat = 'spinning';
+  await w.advance(80_000);
+  w.chat = 'messages';
+  await w.advance(5 * MIN);
+  check('…nor once it has loaded', w.restarts === 0 && w.reloads === 0, { restarts: w.restarts, reloads: w.reloads, notes: w.notes });
+}
+{
+  // Starting again would take the keyboard from the app in use.
+  const w = world();
+  w.path = '/messages/e2ee/t/123/';
+  w.chat = 'spinning';
+  w.focused = false;
+  await w.advance(10 * MIN);
+  const behind = w.restarts;
+  w.focused = true;
+  await w.advance(45_000);
+  check('…nor behind another app; back in it, yes', behind === 0 && w.reloads === 0 && w.restarts === 1, { behind, restarts: w.restarts, notes: w.notes });
+}
+{
+  // A chat Messenger can never load: once, not every 30 minutes.
+  const w = world();
+  w.path = '/messages/e2ee/t/123/';
+  w.chat = 'spinning';
+  w.kept.set('fmess.restartedForChats', String(w.now - MIN));
+  await w.advance(3 * 60 * MIN);
+  const again = w.restarts + w.reloads;
+  w.chat = 'messages';
+  await w.advance(MIN);
+  w.chat = 'spinning';
+  await w.advance(2 * MIN);
+  check('…nor again until a chat has loaded', again === 0 && w.restarts === 1, { again, restarts: w.restarts, notes: w.notes });
+}
+{
+  // The list loads while a reload waits: Ctrl+R is a reload again.
+  const w = world();
+  w.typing = 'hello';
+  w.rows = ['Ann', 'Bob', 'Cy'];
+  await w.advance(2 * MIN);
+  const stuck = w.stuck;
+  w.rows = ['Ann\nhi · 2m', 'Bob\nok · 1h', 'Cy\nyo · 1h'];
+  await w.advance(30_000);
+  check('Ctrl+R: the list loaded meanwhile', stuck === true && w.stuck === false, { stuck, after: w.stuck });
 }
 {
   // It may not start again (it just did, or a call is on): a reload, once.

@@ -178,11 +178,13 @@ Messenger's encrypted chats' worker hung: open encrypted chats spin with no
 message, and Messenger logs `BridgeTimeoutError … WorkerHealthStatus:
 shared_exists_and_connected`. A later reload brought them back in the run
 measured; anh's morning one needed fMess quit. 19-recover: no reload in a
-page's first 30 s; when Messenger reports that hang twice in two minutes, an
-open encrypted chat spins 60 s with no message, or every encrypted chat in the
-list stays blank 90 s, fMess starts again (recover.rs, by itself at most every
-30 minutes, kept in `last-chats-restart` in the app's data folder; delete it
-before testing a restart). Not with a call open: then a reload. Ctrl+R with a
+page's first 30 s; a reload when Messenger reports that hang twice in two
+minutes; and when an open encrypted chat spins 60 s with no message, or every
+encrypted chat in the list stays blank 90 s, fMess starts again (recover.rs).
+By itself only with its window in use (starting takes the focus), at most every
+30 minutes (`last-chats-restart` in the app's data folder) and not again until
+an encrypted chat has loaded (localStorage `fmess.restartedForChats`): clear
+both before testing. Not with a call open: then a reload. Ctrl+R with a
 chat stuck 10 s starts fMess again too.
 
 What holds them (seen live on 2026-12-26): the Mac slept 3 s into a reload, and
@@ -190,8 +192,8 @@ Messenger's IndexedDB `persisted_queue_*` stayed as it was at that second in
 WebKit's network process, over two more reloads. To make it up: as the page
 starts, open that database and keep a readwrite transaction on all its stores.
 Every encrypted chat then spins while the list still shows last messages.
-Held only once the page is up, chats still open. On macOS the restarted app has
-no stderr and no FMESS_* variables (Tauri starts it with `open`).
+Held only once the page is up, chats still open. On macOS the restarted app's
+stderr goes nowhere (Tauri starts it with `open`).
 Turning SharedWorker off on macOS (as #67 does on
 Windows) broke the encrypted chats after a reload: don't.
 

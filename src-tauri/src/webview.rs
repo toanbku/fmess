@@ -45,8 +45,7 @@ pub fn messages_url() -> Url {
 
 pub fn create_main_window<R: Runtime>(app: &AppHandle<R>, settings: &Settings) -> tauri::Result<()> {
     let launched_at_login = std::env::args().any(|arg| arg == AUTOSTART_ARG);
-    // A restart keeps the arguments of the first start.
-    let hidden = recover::hidden_before_restart(app).unwrap_or(launched_at_login && settings.start_hidden);
+    let hidden = launched_at_login && settings.start_hidden && !recover::just_restarted(app);
     let builder = WebviewWindowBuilder::new(app, MAIN_WINDOW, WebviewUrl::External(messages_url()))
         .title(settings.app_name())
         .inner_size(1100.0, 760.0)
