@@ -22,16 +22,26 @@
   //    the list show grey bars where the last message and its time go, and
   //    an open one spins for good. STUCK_MS of that in the list, or
   //    CHAT_STUCK_MS of an open one spinning with no message, while online,
-  //    reloads; stuck again soon after, fMess starts again (recover.rs). Seen after a reload that a Mac's dark wake
-  //    cut short (below). Treated as the error screen.
+  //    and fMess starts again (recover.rs): seen after a reload that a Mac's
+  //    dark wake cut short (below), and no later reload brings them back. Only
+  //    with its window in use, as starting brings it to the front, and not
+  //    again until a chat has loaded (or for 12 hours): one that Messenger
+  //    can never load isn't helped by it. If it may not (it did under 30 minutes
+  //    ago, or a call is on), a reload, at most every CHATS_ERROR_AGAIN_MS.
+  //    Ctrl+R doesn't wait for that: with them stuck ASKED_MS, it starts fMess
+  //    again too.
   // A reload waits for an empty message box (a message being typed is let be
   // until it's sent), for Facebook to answer and for the computer to have
   // been awake STEADY_MS, and comes at most every AGAIN_MS. Messages left
   // waiting go out after it. A Mac wakes in the dark for a few seconds now
   // and then (DarkWake: its lid shut, for mail or backups) and sleeps again:
   // a reload there was cut short mid-load and left the encrypted chats stuck
-  // until fMess was quit (0.1.36, a night's sleep). Nor does it come in the
-  // page's first SETTLED_MS: a reload while Messenger's encrypted chats'
+  // until fMess was quit (0.1.36, a night's sleep). Being awake 20 s wasn't
+  // enough: many dark wakes last 30 to 60 s, and on 2026-12-26 ten reloads in
+  // one night each came 4 to 40 s before the Mac slept again. The screen
+  // stays off in a dark wake, so with it off a reload waits DARK_MS (a Mac
+  // that is up with its screen off still gets its messages back).
+  // Nor does a reload come in the page's first SETTLED_MS: a reload while Messenger's encrypted chats'
   // worker starts can leave that worker hung for good (2 of 8 reloads 3 s in,
   // tests/app/fuzz-check.sh; Messenger: "WorkerHealthStatus:
   // shared_exists_and_connected").
@@ -43,11 +53,15 @@
     againMs: 2 * 60_000,
     chatsErrorAgainMs: 10 * 60_000,
     steadyMs: 20_000,
+    darkMs: 5 * 60_000,
     settledMs: 30_000,
     stuckMs: 90_000,
     chatStuckMs: 60_000,
+    askedMs: 10_000,
+    lookMs: 3_000,
   };
   const STUCK = 'encrypted chats stuck';
+  const HANGS = "encrypted chats' worker hangs";
   // Debug builds: what happened, for live checks (with the time, in ms).
   const recoverNote = (text) => window.__fmessErrors?.push(`recover: ${text} @${Date.now()}`);
   const lastRecovery = () => {
@@ -119,16 +133,36 @@
       )
       .finally(() => clearTimeout(timer));
   };
+  // Whether the screen is on (recover.rs); if it can't be told, yes.
+  const screenOn = () => invoke('screen_on').catch(() => true);
+  // The open encrypted chat spins with no message of its own; every encrypted
+  // chat in the list shows no last message.
+  const openChatStuck = () =>
+    /\/e2ee\/t\//.test(location.pathname) &&
+    Boolean(document.querySelector?.('[role="main"] [role="log"] [data-visualcompletion="loading-state"]')) &&
+    !document.querySelector?.('[role="main"] [data-message-id]');
+  const openChatLoaded = () => /\/e2ee\/t\//.test(location.pathname) && Boolean(document.querySelector?.('[role="main"] [data-message-id]'));
+  const encryptedChatsStuck = () => {
+    const rows = [...(document.querySelectorAll?.('[role="navigation"] [role="grid"] a[href*="/e2ee/t/"]') ?? [])].filter(
+      (row) => row.getBoundingClientRect().width > 0,
+    );
+    // A loaded row has the name, the last message and its time; a stuck one
+    // the name alone (grey bars for the rest). By lines, not words: no
+    // language's text is matched.
+    return rows.length >= 3 && rows.every((row) => row.innerText.split('\n').filter((line) => line.trim()).length <= 1);
+  };
+  // Starting again didn't help the last time, and no chat has loaded since.
+  let inVain = false;
   // Reloads for `reason` as soon as it may.
   const recover = (reason) => {
     if (recovering || window.opener) return;
     const last = lastRecovery();
-    const chats = reason === 'chats error' || reason === STUCK;
+    const chats = ['chats error', STUCK, HANGS].includes(reason);
     const again = chats ? RECOVER.chatsErrorAgainMs : RECOVER.againMs;
     const recent = last && Date.now() - last.at < again && (!chats || last.reason === reason);
-    // Stuck again soon after a reload for it: the worker outlives reloads, so
-    // fMess starts again (recover.rs, at most every 30 minutes).
-    const restart = recent && reason === STUCK;
+    // Stuck: what holds them outlives reloads, so fMess starts again.
+    const restart = reason === STUCK;
+    if (restart && inVain) return;
     if (recent && !restart) {
       recoverNote(`not again so soon: ${reason}`);
       return;
@@ -140,19 +174,31 @@
     let awakeSince = Date.now();
     let lastTry = awakeSince;
     const attempt = async () => {
+      // They loaded after all, or someone went to another app: tick looks again.
+      if (restart && !((openChatStuck() || encryptedChatsStuck()) && document.hasFocus())) {
+        recoverNote('no longer stuck, or not in use');
+        recovering = false;
+        return;
+      }
       const now = Date.now();
       if (now - lastTry > RECOVER.retryMs + 12_000) awakeSince = now;
       lastTry = now;
-      const awake = now - awakeSince >= RECOVER.steadyMs && performance.now() >= RECOVER.settledMs;
+      const awakeFor = now - awakeSince;
+      const awake =
+        awakeFor >= RECOVER.steadyMs &&
+        performance.now() >= RECOVER.settledMs &&
+        (awakeFor >= RECOVER.darkMs || (await screenOn()));
       if (awake && !typing() && navigator.onLine !== false && (await answering())) {
         if (restart) {
           recoverNote('starting fMess again');
-          const started = await invoke('restart_for_stuck_chats', { reason }).catch(() => false);
-          if (!started) {
+          const answer = await invoke('restart_for_stuck_chats', { reason }).catch(() => 'not now');
+          if (answer === 'started') return;
+          inVain = answer === 'in vain';
+          if (inVain || recent) {
             recoverNote(`not again so soon: ${reason}`);
             recovering = false;
+            return;
           }
-          return;
         }
         recoverNote('reloading');
         try {
@@ -176,30 +222,36 @@
     // and since when the open encrypted chat has spun with none of its own.
     let stuckSince = 0;
     let chatStuckSince = 0;
-    const openChatStuck = () =>
-      /\/e2ee\/t\//.test(location.pathname) &&
-      Boolean(document.querySelector?.('[role="main"] [role="log"] [data-visualcompletion="loading-state"]')) &&
-      !document.querySelector?.('[role="main"] [data-message-id]');
-    const encryptedChatsStuck = () => {
-      const rows = [...(document.querySelectorAll?.('[role="navigation"] [role="grid"] a[href*="/e2ee/t/"]') ?? [])].filter(
-        (row) => row.getBoundingClientRect().width > 0,
-      );
-      // A loaded row has the name, the last message and its time; a stuck one
-      // the name alone (grey bars for the rest). By lines, not words: no
-      // language's text is matched.
-      return rows.length >= 3 && rows.every((row) => row.innerText.split('\n').filter((line) => line.trim()).length <= 1);
+    // Looks at the open chat, and tells fMess's native side when Ctrl+R is to
+    // start it again. At first too: the page before this one may have said so.
+    let told = null;
+    let toldLoaded = false;
+    const look = (now = Date.now()) => {
+      if (!openChatStuck() || navigator.onLine === false) chatStuckSince = 0;
+      else chatStuckSince ||= now;
+      if ((inVain || !toldLoaded) && openChatLoaded()) {
+        toldLoaded = true;
+        inVain = false;
+        invoke('chats_loaded').catch(() => {});
+      }
+      const stuck = [stuckSince, chatStuckSince].some((since) => since && now - since >= RECOVER.askedMs);
+      if (stuck === told) return;
+      told = stuck;
+      invoke('chats_stuck', { stuck }).catch(() => {});
     };
+    setInterval(look, RECOVER.lookMs);
     const tick = async (now = Date.now()) => {
       const slept = now - lastTick - RECOVER.tickMs;
       lastTick = now;
+      // Time asleep isn't time stuck.
+      if (slept >= RECOVER.chatStuckMs) stuckSince = chatStuckSince = 0;
+      if (!encryptedChatsStuck() || navigator.onLine === false) stuckSince = 0;
+      else stuckSince ||= now;
+      look(now);
       if (recovering) return;
       if (slept >= RECOVER.sleptMs) return recover(`slept ${Math.round(slept / 1000)} s`);
-      if (!encryptedChatsStuck() || navigator.onLine === false) stuckSince = 0;
-      else if (!stuckSince) stuckSince = now;
-      else if (now - stuckSince >= RECOVER.stuckMs) return recover(STUCK);
-      if (!openChatStuck() || navigator.onLine === false) chatStuckSince = 0;
-      else if (!chatStuckSince) chatStuckSince = now;
-      else if (now - chatStuckSince >= RECOVER.chatStuckMs) return recover(STUCK);
+      const stuck = (stuckSince && now - stuckSince >= RECOVER.stuckMs) || (chatStuckSince && now - chatStuckSince >= RECOVER.chatStuckMs);
+      if (stuck && document.hasFocus() && !inVain) return recover(STUCK);
       const dead = deadSockets(now);
       if (!dead.length || !(await answering())) {
         answeringSince = 0;
@@ -216,7 +268,7 @@
       if (!/shared_exists_and_connected/.test(String(event.reason?.message ?? event.reason))) return;
       const now = Date.now();
       workerHangs = workerHangs.filter((at) => now - at < 2 * 60_000).concat(now);
-      if (workerHangs.length >= 2 && !recovering) recover(STUCK);
+      if (workerHangs.length >= 2 && !recovering) recover(HANGS);
     });
     // Probes: a tick as if the computer had slept, and the sockets' state.
     if (window.__fmessDebug) {

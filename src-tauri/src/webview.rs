@@ -11,7 +11,7 @@ use tauri::{
 
 use crate::{
     i18n::{self, pick, Lang},
-    downloads, icon, links,
+    downloads, icon, links, recover,
     settings::{self, Settings},
     AUTOSTART_ARG, MAIN_WINDOW,
 };
@@ -45,11 +45,13 @@ pub fn messages_url() -> Url {
 
 pub fn create_main_window<R: Runtime>(app: &AppHandle<R>, settings: &Settings) -> tauri::Result<()> {
     let launched_at_login = std::env::args().any(|arg| arg == AUTOSTART_ARG);
+    let restarted = recover::just_restarted(app);
+    let hidden = launched_at_login && settings.start_hidden && !restarted;
     let builder = WebviewWindowBuilder::new(app, MAIN_WINDOW, WebviewUrl::External(messages_url()))
         .title(settings.app_name())
         .inner_size(1100.0, 760.0)
         .min_inner_size(420.0, 520.0)
-        .visible(!(launched_at_login && settings.start_hidden))
+        .visible(!hidden)
         .on_page_load(|window, payload| match payload.event() {
             PageLoadEvent::Started => {
                 PAGE_ARRIVED.store(true, Ordering::Relaxed);
@@ -93,8 +95,14 @@ pub fn create_main_window<R: Runtime>(app: &AppHandle<R>, settings: &Settings) -
         let _ = window.set_zoom(settings.zoom);
     }
     #[cfg(windows)]
-    if launched_at_login && settings.start_hidden {
+    if hidden {
         rest_in_tray(&window);
+    }
+    // Windows gave the focus to another app as the old fMess closed, and opens
+    // the new one behind it. It only starts again while in use, or when asked.
+    #[cfg(windows)]
+    if restarted {
+        let _ = window.set_focus();
     }
     retry_until_loaded(window);
     Ok(())

@@ -7,7 +7,7 @@ use tauri::{
 use crate::{
     about,
     i18n::{self, pick, Lang},
-    settings, show_main_window, update,
+    recover, settings, show_main_window, update,
     webview::{self, messages_url},
     MAIN_WINDOW,
 };
@@ -278,6 +278,9 @@ fn run<R: Runtime>(app: &AppHandle<R>, id: &str) {
             }
         }
         RELOAD => {
+            if recover::restart_instead_of_reload(app) {
+                return;
+            }
             if let Some(window) = window {
                 let _ = window.reload();
             }

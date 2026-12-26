@@ -179,11 +179,21 @@ message, and Messenger logs `BridgeTimeoutError … WorkerHealthStatus:
 shared_exists_and_connected`. A later reload brought them back in the run
 measured; anh's morning one needed fMess quit. 19-recover: no reload in a
 page's first 30 s; a reload when Messenger reports that hang twice in two
-minutes, when an open encrypted chat spins 60 s with no message, or when
-every encrypted chat in the list stays blank 90 s; stuck again within 10
-minutes of that reload, fMess starts again (recover.rs, at most every 30
-minutes, kept in `last-chats-restart` in the app's data folder; delete it
-after testing a restart). Turning SharedWorker off on macOS (as #67 does on
+minutes; and when an open encrypted chat spins 60 s with no message, or every
+encrypted chat in the list stays blank 90 s, fMess starts again (recover.rs).
+By itself only with its window in use (starting takes the focus), at most every
+30 minutes, and not for 12 hours until an encrypted chat has loaded
+(`last-chats-restart` in the app's data folder: delete it before testing). Not with a call open: then a reload. Ctrl+R with a
+chat stuck 10 s starts fMess again too.
+
+What holds them (seen live on 2026-12-26): the Mac slept 3 s into a reload, and
+Messenger's IndexedDB `persisted_queue_*` stayed as it was at that second in
+WebKit's network process, over two more reloads. To make it up: as the page
+starts, open that database and keep a readwrite transaction on all its stores.
+Every encrypted chat then spins while the list still shows last messages.
+Held only once the page is up, chats still open. On macOS the restarted app's
+stderr goes nowhere (Tauri starts it with `open`).
+Turning SharedWorker off on macOS (as #67 does on
 Windows) broke the encrypted chats after a reload: don't.
 
 ## Dark wakes (0.1.36)
@@ -194,7 +204,10 @@ there, the reload was cut short by the next sleep, and the encrypted chats
 stayed on grey bars and a spinner, with no error screen, until fMess was
 quit. 19-recover now waits until the computer has been awake 20 s, and
 reloads when every encrypted chat in the list stays blank for 90 s.
-`tests/recover.mjs` has both; a real dark wake can't be made up here, so
+20 s was too short (2026-12-26: ten reloads in one night, each 4 to 40 s before
+the next sleep; dark wakes often last 30 to 60 s): a reload now also needs the
+screen on (`screen_on`, recover.rs), or 5 minutes awake with it off.
+`tests/recover.mjs` has these; a real dark wake can't be made up here, so
 when someone reports a stuck morning, read `pmset -g log` around the time
 the page's process started (`ps -o lstart -p <WebContent pid>`).
 

@@ -55,6 +55,9 @@ fn main() {
                 "show_download",
                 "check_for_updates",
                 "restart_for_stuck_chats",
+                "screen_on",
+                "chats_stuck",
+                "chats_loaded",
             ])),
     )
     .expect("failed to run tauri-build");
