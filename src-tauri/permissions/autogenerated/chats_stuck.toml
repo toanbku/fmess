@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-chats-stuck"
+description = "Enables the chats_stuck command without any pre-configured scope."
+commands.allow = ["chats_stuck"]
+
+[[permission]]
+identifier = "deny-chats-stuck"
+description = "Denies the chats_stuck command without any pre-configured scope."
+commands.deny = ["chats_stuck"]
