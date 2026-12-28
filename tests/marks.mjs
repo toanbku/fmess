@@ -293,5 +293,81 @@ check('after editing: the edit box left in the chat loses its marks', ui(edit.pa
   check('voice-clip X is record-cancel and circle pause is record-play', ui(cancel) === 'record-cancel' && ui(pause) === 'record-play', [ui(cancel), ui(pause)]);
 }
 
+// Chat background wrapper: an ancestor of [role="log"] inside
+// [data-mw-file-dropzone] with inline background-image gets chat-bg, while
+// elements inside [role="log"] do not, and removing the style unmarks it.
+{
+  const bgChat = chat();
+  const wrapper = bgChat.log.parentElement;
+  wrapper.setAttribute('style', 'background-image: linear-gradient(red, blue)');
+  const inside = div({ style: 'background-image: url(x)' });
+  bgChat.log.append(inside);
+  markUi(bgChat.main, null, bgChat.log, null);
+  check('chat-bg marks ancestor of log with inline background-image', ui(wrapper) === 'chat-bg', ui(wrapper));
+  check('chat-bg ignores background-image inside log', ui(inside) === null, ui(inside));
+  wrapper.removeAttribute('style');
+  markUi(bgChat.main, null, bgChat.log, null);
+  check('chat-bg is cleared once inline background-image goes', ui(wrapper) === null, ui(wrapper));
+}
+
+// Reply rows in [role="log"]: incoming and outgoing replies get
+// data-fmess-reply="in"|"out" on [role="article"]; regular messages get none.
+{
+  const replyChat = chat();
+  const quoteRow = () =>
+    div(
+      {},
+      div(
+        { role: 'presentation' },
+        div({ role: 'button' }, div({}, div({}, div({ role: 'presentation' })))),
+      ),
+    );
+  const incomingReply = div(
+    { role: 'article' },
+    div(
+      {},
+      div(
+        { 'data-scope': 'messages_table' },
+        quoteRow(),
+        div({ role: 'presentation' }, div({ role: 'presentation' }, div({ role: 'none' }))),
+      ),
+    ),
+  );
+  const outgoingReply = div(
+    { role: 'article' },
+    div(
+      {},
+      div(
+        { 'data-scope': 'messages_table' },
+        quoteRow(),
+        div({ role: 'presentation' }, div({ role: 'presentation' }, div({ role: 'presentation' }, div({ role: 'none' })))),
+      ),
+    ),
+  );
+  const plainMsg = div(
+    { role: 'article' },
+    div({}, div({ 'data-scope': 'messages_table' }, div({ role: 'presentation' }, div({}, div({ role: 'none' }))))),
+  );
+  replyChat.log.append(incomingReply);
+  replyChat.log.append(outgoingReply);
+  replyChat.log.append(plainMsg);
+  markUi(replyChat.main, null, replyChat.log, null);
+  check(
+    'reply marks: incoming reply is data-fmess-reply="in"',
+    incomingReply.getAttribute('data-fmess-reply') === 'in',
+    incomingReply.getAttribute('data-fmess-reply'),
+  );
+  check(
+    'reply marks: outgoing reply is data-fmess-reply="out"',
+    outgoingReply.getAttribute('data-fmess-reply') === 'out',
+    outgoingReply.getAttribute('data-fmess-reply'),
+  );
+  check(
+    'reply marks: regular message has no data-fmess-reply',
+    plainMsg.getAttribute('data-fmess-reply') === null,
+    plainMsg.getAttribute('data-fmess-reply'),
+  );
+}
+
 console.log(results.join('\n'));
 if (results.some((line) => line.startsWith('FAIL'))) process.exit(1);

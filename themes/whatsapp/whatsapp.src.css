@@ -18,7 +18,7 @@
   --wa-panel: #ffffff;
   --wa-elevated: #ffffff;
   --wa-chat: #f5f1eb;
-  --wa-doodle: url("{{doodle:#eae0d3}}");
+  --wa-doodle: url("{{doodle:light}}");
   --wa-bubble-in: #ffffff;
   --wa-bubble-out: #d9fdd3;
   --wa-composer: #ffffff;
@@ -50,7 +50,7 @@ html[data-fmess-dark] {
   --wa-panel: #161717;
   --wa-elevated: #1d1f1f;
   --wa-chat: #161717;
-  --wa-doodle: url("{{doodle:#262727}}");
+  --wa-doodle: url("{{doodle:dark}}");
   --wa-bubble-in: #242626;
   --wa-bubble-out: #144d37;
   --wa-composer: #242626;
@@ -395,11 +395,12 @@ html[data-fmess-chats] [role="main"] [data-mw-file-dropzone]::before {
   position: absolute;
   z-index: -1;
   inset: 0;
-  background: var(--wa-doodle) 0 0 / 540px 960px repeat;
-  will-change: transform;
+  background: var(--wa-chat) var(--wa-doodle) 0 0 / 540px 960px repeat;
+  contain: strict;
+  transform: translateZ(0);
   pointer-events: none;
 }
-html[data-fmess-chats] [role="main"] [data-mw-file-dropzone] [style*="background-image"]:has([role="log"]) {
+html[data-fmess-chats] [role="main"] [data-mw-file-dropzone] [data-fmess-ui="chat-bg"] {
   background: transparent !important;
 }
 
@@ -474,10 +475,6 @@ html[data-fmess-chats] [role="main"] [data-scope="messages_table"] h4 span {
 html[data-fmess-chats] [role="main"] [data-scope="messages_table"] {
   --wa-bubble: var(--wa-bubble-in);
 }
-html[data-fmess-chats] [role="main"] [data-scope="messages_table"] > div:not([role]) > [role="presentation"]:has(> [role="presentation"]:first-child > [role="presentation"] > [role="none"]),
-html[data-fmess-chats] [role="main"] [data-scope="messages_table"] > [role="presentation"]:has(> [role="presentation"]:first-child > [role="presentation"] > [role="none"]) {
-  --wa-bubble: var(--wa-bubble-out);
-}
 
 /* Quoted message inside a reply bubble: WhatsApp's recessed card with 4px left
    bar. What older Safari (macOS 12) and WebKitGTK show: they have no
@@ -503,10 +500,10 @@ html[data-fmess-chats] [role="main"] [data-message-id] [role="button"] > div > d
    The flags sit on the message's article, above the row they lay out, so the
    grid itself is inside @container too: without the rules that place its
    parts, the grid alone squeezes the quote into a 22px column. */
-html[data-fmess-chats] [role="main"] [role="article"]:has(> div > [data-scope="messages_table"] > div:not([role]) > [role="presentation"] [role="button"] > div > div > [role="presentation"]) {
+html[data-fmess-chats] [role="main"] [role="article"][data-fmess-reply] {
   --wa-reply: 1;
 }
-html[data-fmess-chats] [role="main"] [role="article"]:has(> div > [data-scope="messages_table"] > div:not([role]) > [role="presentation"] [role="button"] > div > div > [role="presentation"]):has(> div > [data-scope="messages_table"] > div:not([role]) + [role="presentation"] > [role="presentation"]:first-child > [role="presentation"] > [role="none"]) {
+html[data-fmess-chats] [role="main"] [role="article"][data-fmess-reply="out"] {
   --wa-reply-out: 1;
 }
 
@@ -772,7 +769,31 @@ html[data-fmess-chats] [role="main"] [data-fmess-ui="composer-bar"] + [role="reg
 :is([data-fmess-ui="composer"], [aria-label="Thread composer"]) div:has(> span :is([data-fmess-ui="gif"], [aria-label="Choose a GIF"])) { display: none !important; }
 :is([data-fmess-ui="composer"], [aria-label="Thread composer"]) > div:has([role="textbox"]) { order: 3; flex: 1 1 0 !important; min-width: 0 !important; }
 :is([data-fmess-ui="composer"], [aria-label="Thread composer"]) div:has(> span :is([data-fmess-ui="voice-clip"], [aria-label="Send a voice clip"])) { order: 4; }
-:is([data-fmess-ui="composer"], [aria-label="Thread composer"]) > span { order: 5; }
+:is([data-fmess-ui="composer"], [aria-label="Thread composer"]) > span {
+  order: 5;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  flex: 0 0 auto !important;
+  height: auto !important;
+  min-height: 0 !important;
+  line-height: 0 !important;
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+}
+:is([data-fmess-ui="composer"], [aria-label="Thread composer"]) > span > div:not([role="button"]) {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  height: auto !important;
+  min-height: 0 !important;
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+  padding-top: 0 !important;
+  padding-bottom: 0 !important;
+}
 :is([data-fmess-ui="composer"], [aria-label="Thread composer"]) > span:has([role="button"]:is([data-fmess-ui="like"], [aria-label^="Send a"])) { display: none !important; }
 :is([data-fmess-ui="composer"], [aria-label="Thread composer"]) :is(:is([data-fmess-ui="attach"], [aria-label="Attach a file up to 100 MB"]), :is([data-fmess-ui="more-actions"], [aria-label="Open more actions"]), :is([data-fmess-ui="sticker"], [aria-label="Choose a sticker"]), :is([data-fmess-ui="emoji"], [aria-label="Choose an emoji"]), :is([data-fmess-ui="voice-clip"], [aria-label="Send a voice clip"])) svg {
   width: 24px !important;
@@ -798,8 +819,15 @@ html[data-fmess-chats] [role="main"] [data-fmess-ui="composer-bar"] + [role="reg
   -webkit-mask: {{icon:ic-mic}} center / 24px 24px no-repeat;
 }
 :is([data-fmess-ui="composer"], [aria-label="Thread composer"]) :is([data-fmess-ui="send"], [aria-label="Press enter to send"]) {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
   width: 40px !important;
   height: 40px !important;
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+  padding: 0 !important;
+  box-sizing: border-box !important;
   border-radius: 9999px !important;
   background: var(--wa-green) !important;
 }
