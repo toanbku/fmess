@@ -13,7 +13,10 @@
   // edit-emoji) and edit-done (✓, which saves);
   // chat-header and in it audio-call, video-call and info (which shows the
   // details); details; list-menu (⋯ above the chat list); reactions (the
-  // reaction picker) and in it more-emojis.
+  // reaction picker) and in it more-emojis; chat-bg (an ancestor of
+  // [role="log"] inside [data-mw-file-dropzone] carrying Messenger's inline
+  // background-image). Reply rows in [role="log"] get data-fmess-reply="in"
+  // or "out" on [role="article"] so themes avoid deep :has() selectors.
   const UI = 'data-fmess-ui';
   // Facebook's 16x16 filled-circle icons (cross, plus, pause) share the same
   // outer circle path, so match into the inner X subpath for record-cancel.
@@ -139,6 +142,114 @@
       if (!kept) el.removeAttribute(UI);
     }
   };
+  const REPLY = 'data-fmess-reply';
+  const isRole = (el, role) => el?.getAttribute('role') === role;
+  const hasQuoteCard = (row) => {
+    for (const pres of row.children) {
+      if (!isRole(pres, 'presentation')) continue;
+      for (const btn of pres.querySelectorAll('[role="button"]')) {
+        for (const d1 of btn.children) {
+          if (d1.tagName !== 'DIV') continue;
+          for (const d2 of d1.children) {
+            if (d2.tagName !== 'DIV') continue;
+            for (const card of d2.children) if (isRole(card, 'presentation')) return true;
+          }
+        }
+      }
+    }
+    return false;
+  };
+  const isOutgoingReply = (row) => {
+    const first = row?.firstElementChild;
+    if (!isRole(first, 'presentation')) return false;
+    for (const mid of first.children) {
+      if (!isRole(mid, 'presentation')) continue;
+      for (const leaf of mid.children) if (isRole(leaf, 'none')) return true;
+    }
+    return false;
+  };
+  const markReply = (article) => {
+    let kind = '';
+    for (const wrap of article.children) {
+      if (wrap.tagName !== 'DIV') continue;
+      for (const table of wrap.children) {
+        if (table.getAttribute('data-scope') !== 'messages_table') continue;
+        for (const child of table.children) {
+          if (child.tagName !== 'DIV' || child.hasAttribute('role')) continue;
+          if (!hasQuoteCard(child)) continue;
+          const next = child.nextElementSibling;
+          kind = isRole(next, 'presentation') && isOutgoingReply(next) ? 'out' : 'in';
+          break;
+        }
+        if (kind) break;
+      }
+      if (kind) break;
+    }
+    if (kind) {
+      if (article.getAttribute(REPLY) !== kind) article.setAttribute(REPLY, kind);
+    } else if (article.hasAttribute(REPLY)) {
+      article.removeAttribute(REPLY);
+    }
+  };
+  let observedReplyLog = null;
+  let replyFrame = 0;
+  const pendingReplies = new Set();
+  const flushReplies = () => {
+    replyFrame = 0;
+    for (const article of pendingReplies) if (article.isConnected) markReply(article);
+    pendingReplies.clear();
+  };
+  const queueReply = (article) => {
+    if (!article) return;
+    pendingReplies.add(article);
+    replyFrame ||= requestAnimationFrame(flushReplies);
+  };
+  const replyObserver =
+    typeof MutationObserver === 'function'
+      ? new MutationObserver((mutations) => {
+          for (const mutation of mutations) {
+            const target = mutation.target;
+            if (target instanceof Element && target.closest?.('[role="toolbar"]')) continue;
+            if (target instanceof Element) {
+              const parentArticle = target.closest?.('[role="article"]');
+              if (parentArticle) queueReply(parentArticle);
+            }
+            for (const node of mutation.addedNodes) {
+              if (!(node instanceof Element)) continue;
+              if (isRole(node, 'article')) queueReply(node);
+              else {
+                const ancestor = node.closest?.('[role="article"]');
+                if (ancestor) queueReply(ancestor);
+                for (const article of node.querySelectorAll?.('[role="article"]') ?? []) queueReply(article);
+              }
+            }
+          }
+        })
+      : null;
+  const syncReplies = (log) => {
+    if (log === observedReplyLog && replyObserver) return;
+    replyObserver?.disconnect();
+    pendingReplies.clear();
+    observedReplyLog = log || null;
+    if (!observedReplyLog) return;
+    for (const article of observedReplyLog.querySelectorAll('[role="article"]')) markReply(article);
+    replyObserver?.observe(observedReplyLog, { childList: true, subtree: true });
+  };
+  const markChatBg = (main, log) => {
+    const kept = new Set();
+    const dropzone = log?.closest?.('[data-mw-file-dropzone]') ?? null;
+    if (dropzone) {
+      for (let el = log.parentElement; el && el !== dropzone; el = el.parentElement) {
+        if (el.getAttribute('style')?.includes('background-image') || el.style?.backgroundImage) {
+          mark(el, 'chat-bg');
+          kept.add(el);
+        }
+      }
+    }
+    for (const el of main?.querySelectorAll(`[${UI}="chat-bg"]`) ?? []) {
+      if (!kept.has(el)) el.removeAttribute(UI);
+    }
+  };
   let markedInfo = null;
   function markUi(main, list, log, details) {
     // The box's own region. While a message is edited, Facebook's box for the
@@ -177,6 +288,8 @@
         }
       }
     }
+    markChatBg(main, log);
+    syncReplies(log);
     markReactions();
     syncSearch(list);
   }
